@@ -65,8 +65,11 @@ uv --version
 
 ---
 
-## 【非商用用途授权】动画版权声明
+## 开源许可与素材版权
 
-桌宠动画文件版权归 虚拟主播模拟器制作组 所有
+Copyright (C) 2026 VPet_for_mac contributors. 原创代码采用 **[GPL-3.0-only](LICENSE)**。
 
-原项目链接： [虚拟桌宠模拟器](https://github.com/LorisYounger/VPet)
+**美术素材不包含在代码许可内：**
+
+- VPet 默认动画及内置图片来自 [虚拟桌宠模拟器](https://github.com/LorisYounger/VPet)，版权归虚拟主播模拟器制作组所有，遵循其[原始授权](https://github.com/LorisYounger/VPet#动画版权声明与授权)。
+- 应用图标（`resources/app_icon.png` 及其不同尺寸、格式版本）由 [@mmdmb](https://space.bilibili.com/547026500) 绘制，版权归 [Miaoshroom](https://github.com/Miaoshroom) 所有，按下列相同规则授权，来源链接为[本项目](https://github.com/Miaoshroom/VPet_for_mac)。
