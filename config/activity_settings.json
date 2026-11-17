@@ -71,6 +71,54 @@
       }
     },
     {
+      "id": "work_grilled_sausage",
+      "name": "烧烤",
+      "category": "工作",
+      "duration_seconds": 900,
+      "description": "摆摊烤香肠，消耗体力和心情换取金币与经验。",
+      "requirements": {
+        "energy": 28,
+        "mood": 20,
+        "health": 25
+      },
+      "animation_id": "work_grilled_sausage",
+      "animation_candidates": [
+        "work_grilled_sausage"
+      ],
+      "costs": {
+        "energy": 14,
+        "mood": 6
+      },
+      "rewards": {
+        "money": 28,
+        "exp": 8
+      }
+    },
+    {
+      "id": "work_fix_menu",
+      "name": "修屏幕",
+      "category": "工作",
+      "duration_seconds": 900,
+      "description": "认真修理屏幕，消耗体力和心情换取金币与经验。",
+      "requirements": {
+        "energy": 32,
+        "mood": 24,
+        "health": 25
+      },
+      "animation_id": "work_fix_menu",
+      "animation_candidates": [
+        "work_fix_menu"
+      ],
+      "costs": {
+        "energy": 18,
+        "mood": 10
+      },
+      "rewards": {
+        "money": 34,
+        "exp": 10
+      }
+    },
+    {
       "id": "study_notes",
       "name": "看小红书",
       "category": "学习",
@@ -249,6 +297,27 @@
       "rewards": {
         "energy": 16,
         "mood": 8
+      }
+    },
+    {
+      "id": "play_water",
+      "name": "玩水",
+      "category": "休息",
+      "duration_seconds": 600,
+      "description": "玩一会儿水放松心情，消耗少量体力。",
+      "requirements": {
+        "energy": 16,
+        "health": 20
+      },
+      "animation_id": "play_water",
+      "animation_candidates": [
+        "play_water"
+      ],
+      "costs": {
+        "energy": 8
+      },
+      "rewards": {
+        "mood": 16
       }
     },
     {

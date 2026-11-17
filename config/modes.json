@@ -206,6 +206,21 @@
       "type": "phased"
     },
     {
+      "id": "work_grilled_sausage",
+      "title": "烧烤",
+      "type": "phased"
+    },
+    {
+      "id": "work_fix_menu",
+      "title": "修屏幕",
+      "type": "phased"
+    },
+    {
+      "id": "play_water",
+      "title": "玩水",
+      "type": "phased"
+    },
+    {
       "id": "work_clean",
       "title": "打扫",
       "type": "phased"

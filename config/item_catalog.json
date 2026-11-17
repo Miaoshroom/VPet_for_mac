@@ -1646,6 +1646,260 @@
         "affection": 4
       },
       "description": "可以随手送出的小礼物。"
+    },
+    {
+      "id": "NS3",
+      "name": "NS3",
+      "category": "gift",
+      "icon": "NS3.png",
+      "price": 2099,
+      "effects": {
+        "mood": 30,
+        "affection": 12
+      },
+      "description": "可以一起玩游戏的掌机礼物。"
+    },
+    {
+      "id": "不烧心",
+      "name": "不烧心",
+      "category": "food",
+      "icon": "不烧心.png",
+      "price": 28,
+      "effects": {
+        "satiety": 26,
+        "energy": 4,
+        "mood": 5
+      },
+      "description": "热乎又顶饱的小吃。"
+    },
+    {
+      "id": "卖动",
+      "name": "卖动",
+      "category": "drink",
+      "icon": "卖动.png",
+      "price": 16,
+      "effects": {
+        "energy": 10,
+        "health": 1
+      },
+      "description": "活动过后喝一瓶。"
+    },
+    {
+      "id": "宫廷玉液酒",
+      "name": "宫廷玉液酒",
+      "category": "drink",
+      "icon": "宫廷玉液酒.png",
+      "price": 38,
+      "effects": {
+        "mood": 18
+      },
+      "description": "一杯很有排面的酒。"
+    },
+    {
+      "id": "恶魔果实",
+      "name": "恶魔果实",
+      "category": "food",
+      "icon": "恶魔果实.png",
+      "price": 36,
+      "effects": {
+        "satiety": 18,
+        "mood": 10
+      },
+      "description": "模样奇特的神秘果实。"
+    },
+    {
+      "id": "昏睡红茶",
+      "name": "昏睡红茶",
+      "category": "drink",
+      "icon": "昏睡红茶.png",
+      "price": 18,
+      "effects": {
+        "energy": 4,
+        "mood": 4
+      },
+      "description": "一杯适合休息时喝的红茶。"
+    },
+    {
+      "id": "春秋肠",
+      "name": "春秋肠",
+      "category": "food",
+      "icon": "春秋肠.png",
+      "price": 24,
+      "effects": {
+        "satiety": 24,
+        "mood": 5
+      },
+      "description": "名字很有故事的一根香肠。"
+    },
+    {
+      "id": "核子汽水",
+      "name": "核子汽水",
+      "category": "drink",
+      "icon": "核子汽水.png",
+      "price": 28,
+      "effects": {
+        "energy": 14,
+        "mood": 4
+      },
+      "description": "气泡十足的特别汽水。"
+    },
+    {
+      "id": "毒马铃薯",
+      "name": "毒马铃薯",
+      "category": "food",
+      "icon": "毒马铃薯.png",
+      "price": 5,
+      "effects": {
+        "satiety": 12,
+        "health": -2
+      },
+      "description": "有点可疑的马铃薯。"
+    },
+    {
+      "id": "氪石",
+      "name": "氪石",
+      "category": "gift",
+      "icon": "氪石.png",
+      "price": 165,
+      "effects": {
+        "mood": 8,
+        "affection": 3
+      },
+      "description": "会发光的奇特石头。"
+    },
+    {
+      "id": "生日蛋糕3",
+      "name": "三周年生日蛋糕",
+      "category": "food",
+      "icon": "生日蛋糕3.png",
+      "price": 48,
+      "effects": {
+        "satiety": 30,
+        "mood": 14
+      },
+      "description": "一起庆祝三周年的生日蛋糕。"
+    },
+    {
+      "id": "绿豆糕",
+      "name": "绿豆糕",
+      "category": "food",
+      "icon": "绿豆糕.png",
+      "price": 12,
+      "effects": {
+        "satiety": 22,
+        "mood": 4
+      },
+      "description": "细腻绵软，吃的时候记得配点水。"
+    },
+    {
+      "id": "网抑云播放器",
+      "name": "网抑云播放器",
+      "category": "gift",
+      "icon": "网抑云播放器.png",
+      "price": 80,
+      "effects": {
+        "mood": 10,
+        "affection": 2
+      },
+      "description": "可以装下许多歌曲和心事。"
+    },
+    {
+      "id": "美味棒",
+      "name": "美味棒",
+      "category": "food",
+      "icon": "美味棒.png",
+      "price": 8,
+      "effects": {
+        "satiety": 14,
+        "energy": 2
+      },
+      "description": "随手补充一点能量的小零食。"
+    },
+    {
+      "id": "西湖醋鱼",
+      "name": "西湖醋鱼",
+      "category": "food",
+      "icon": "西湖醋鱼.png",
+      "price": 29,
+      "effects": {
+        "satiety": 18,
+        "mood": -4
+      },
+      "description": "酸甜口味，评价因人而异。"
+    },
+    {
+      "id": "豆汁",
+      "name": "豆汁",
+      "category": "drink",
+      "icon": "豆汁.png",
+      "price": 6,
+      "effects": {
+        "energy": 4,
+        "mood": -2
+      },
+      "description": "很有地方特色的一杯饮品。"
+    },
+    {
+      "id": "超级棒棒糖",
+      "name": "超级棒棒糖",
+      "category": "food",
+      "icon": "超级棒棒糖.png",
+      "price": 16,
+      "effects": {
+        "satiety": 10,
+        "energy": 8,
+        "mood": 6
+      },
+      "description": "小时候惦记的大棒棒糖。"
+    },
+    {
+      "id": "野战口粮",
+      "name": "野战口粮",
+      "category": "food",
+      "icon": "野战口粮.png",
+      "price": 26,
+      "effects": {
+        "satiety": 36,
+        "energy": 6,
+        "mood": -2
+      },
+      "description": "方便携带，吃完很顶饱。"
+    },
+    {
+      "id": "野生狗奶",
+      "name": "野生狗奶",
+      "category": "drink",
+      "icon": "野生狗奶.png",
+      "price": 18,
+      "effects": {
+        "energy": 8,
+        "health": 2
+      },
+      "description": "名字奇特的奶饮。"
+    },
+    {
+      "id": "魔掌",
+      "name": "魔掌",
+      "category": "drink",
+      "icon": "魔掌.png",
+      "price": 20,
+      "effects": {
+        "energy": 10,
+        "mood": 6
+      },
+      "description": "提神又醒目的饮料。"
+    },
+    {
+      "id": "黄金月饼",
+      "name": "黄金月饼",
+      "category": "gift",
+      "icon": "黄金月饼.png",
+      "price": 98,
+      "effects": {
+        "mood": 12,
+        "affection": 4
+      },
+      "description": "金灿灿的月饼，作为礼物送出。"
     }
   ]
 }
