@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QPixmap
+from PyQt6.QtWidgets import QApplication
 
 from ui.pet_window_parts.settings import (
+    load_settings,
     save_dev_mode_to_json,
     save_display_size_to_json,
 )
@@ -118,6 +120,23 @@ def restore_default_size(self) -> None:
     self._max_side = max(0, self._default_max_side)
     self._refresh_current_pixmap()
     save_display_size_to_json(self._max_side)
+    self._reposition_status_panel()
+
+
+def return_to_preset_position(self) -> None:
+    screen = QApplication.primaryScreen()
+    if screen is None:
+        return
+    preset = load_settings().get("preset_position", {})
+    right_margin = max(0, int(preset.get("right_margin", 24)))
+    bottom_margin = max(0, int(preset.get("bottom_margin", 24)))
+    self._interrupt_auto_move()
+    bounds = screen.availableGeometry()
+    x = max(bounds.left(), bounds.right() + 1 - self.width() - right_margin)
+    y = max(bounds.top(), bounds.bottom() + 1 - self.height() - bottom_margin)
+    self.move(x, y)
+    self.show()
+    self.raise_()
     self._reposition_status_panel()
 
 

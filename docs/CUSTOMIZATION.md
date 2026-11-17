@@ -205,6 +205,8 @@ press_mode.start
 | `display_size` | 桌宠显示尺寸 |
 | `display_x` | 桌宠窗口横向位置 |
 | `display_y` | 桌宠窗口纵向位置 |
+| `preset_position.right_margin` | 回到预设位置时，距主屏幕可用区域右边的距离，默认 24 像素 |
+| `preset_position.bottom_margin` | 回到预设位置时，距主屏幕可用区域下边的距离，默认 24 像素 |
 | `dev_mode` | 是否显示开发调试信息 |
 | `ui_windows` | 养成相关 UI 窗口的位置和大小记录 |
 
@@ -215,7 +217,7 @@ press_mode.start
 | `ui_windows.activity` | 活动选择窗口的 x、y、width、height |
 | `ui_windows.shop_inventory` | 商店 / 背包窗口的 x、y、width、height |
 
-如果桌宠跑到看不见的位置，可以关掉桌宠后手动改 `display_x` 和 `display_y`。
+如果桌宠跑到看不见的位置，点击顶部状态栏桌宠图标菜单中的“回到预设位置”，即可回到主屏幕右下角。位置会按当前桌宠大小和屏幕可用区域计算，避开菜单栏和 Dock；可以修改上述两个边距调整位置，修改后下次点击立即生效。这个预设位置独立于“设置启动位置”。
 
 ## activity_settings.json：活动配置
 

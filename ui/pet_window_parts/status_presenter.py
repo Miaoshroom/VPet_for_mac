@@ -29,6 +29,9 @@ def hide_status_panel(self) -> None:
 
 
 def populate_statusbar_menu(self, menu: QMenu) -> None:
+    restore_position = menu.addAction("回到预设位置")
+    restore_position.triggered.connect(self.return_to_preset_position)
+    menu.addSeparator()
     self._populate_legacy_menu(menu, include_status_panel=True)
 
 

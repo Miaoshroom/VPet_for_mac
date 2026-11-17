@@ -84,6 +84,7 @@ class PetWindow(QMainWindow):
     _refresh_current_pixmap = display_controller.refresh_current_pixmap
     _zoom = display_controller.zoom
     _restore_default_size = display_controller.restore_default_size
+    return_to_preset_position = display_controller.return_to_preset_position
     _set_mode_autoswitch_enabled = display_controller.set_mode_autoswitch_enabled
     _set_auto_move_enabled = display_controller.set_auto_move_enabled
     _set_dev_mode_config_enabled = display_controller.set_dev_mode_config_enabled
