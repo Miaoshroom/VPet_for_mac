@@ -215,6 +215,8 @@ class PetWindow(QMainWindow):
         self._press_global: QPoint | None = None
         self._press_is_drag = False
         self._press_interaction_started = False
+        self._pointer_override_pressed = False
+        self._resume_host_autoswitch_on_release = False
         self._pressed_press_behavior = InteractionBehavior(type="none")
         self._pressed_click_behavior = InteractionBehavior(type="none")
         self._pressed_drag_behavior = InteractionBehavior(type="none")
@@ -226,6 +228,7 @@ class PetWindow(QMainWindow):
         self._action_blocked = action_blocked or (lambda: False)
         self._on_quit = QApplication.quit
         self._plugins = []
+        self._plugin_host = None
         self._drop_handlers: list[Callable[[list[Path]], None]] = []
         self._single_active = lambda: False
         self._single_player = None
@@ -262,6 +265,10 @@ class PetWindow(QMainWindow):
             single_active=lambda: self._single_active(),
             activity_animation_active=self._activity_playback.is_active,
             care_animation_active=self._care_playback.is_active,
+            allow_background_state_sync=lambda: (
+                self._plugin_host is not None
+                and self._plugin_host.allows_background_state_sync()
+            ),
         )
         self._chat_effect_executor = chat_effects.ChatActionEffectExecutor(
             director=director,
@@ -371,6 +378,9 @@ class PetWindow(QMainWindow):
     def add_drop_handler(self, handler: Callable[[list[Path]], None]) -> None:
         self._drop_handlers.append(handler)
 
+    def set_plugin_host(self, host) -> None:
+        self._plugin_host = host
+
     def set_single_active_callback(self, callback: Callable[[], bool]) -> None:
         self._single_active = callback
 
@@ -430,4 +440,6 @@ class PetWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        if self._plugin_host is not None:
+            self._plugin_host.window_resized.emit()
         self.reposition_chat_window()

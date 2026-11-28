@@ -113,6 +113,9 @@ def zoom(self, delta: int) -> None:
     self._max_side = max(0, self._max_side + delta)
     self._refresh_current_pixmap()
     save_display_size_to_json(self._max_side)
+    host = getattr(self, "_plugin_host", None)
+    if host is not None:
+        host.window_resized.emit()
     self._reposition_status_panel()
 
 
@@ -120,10 +123,16 @@ def restore_default_size(self) -> None:
     self._max_side = max(0, self._default_max_side)
     self._refresh_current_pixmap()
     save_display_size_to_json(self._max_side)
+    host = getattr(self, "_plugin_host", None)
+    if host is not None:
+        host.window_resized.emit()
     self._reposition_status_panel()
 
 
 def return_to_preset_position(self) -> None:
+    host = getattr(self, "_plugin_host", None)
+    if host is not None:
+        host.return_preset_requested.emit()
     screen = QApplication.primaryScreen()
     if screen is None:
         return

@@ -1,6 +1,6 @@
 # 插件配置指南
 
-主要内容：怎么开关插件、每个插件配置大概能改什么。。
+主要内容：怎么开关插件、每个插件配置大概能改什么，以及 v2 `PluginHost` 插件开发约定。
 
 ## 插件开关
 
@@ -12,20 +12,21 @@
     "show_sticker",
     "eat_files",
     "music_dance",
-    "tomato_clock"
+    "tomato_clock",
+    "side_hide"
   ]
 }
 ```
 
-数组里的名字就是要加载的插件。想临时关闭某个插件，就把它从数组里移除。
+数组里的名字就是要加载的插件。想临时关闭某个插件，就把它从数组里移除（或在编辑器「插件开关」Tab 中勾选保存）。
 
-例如只保留贴纸和番茄钟：
+例如只保留贴纸和贴墙藏起：
 
 ```json
 {
   "plugins": [
     "show_sticker",
-    "tomato_clock"
+    "side_hide"
   ]
 }
 ```
@@ -46,6 +47,7 @@ config/plugin_config/
 | `eat_files.json` | 吃文件 | 吃文件动画、废纸篓路径 |
 | `music_dance.json` | 随音乐跳舞 | 音量阈值、舞蹈动作、单次动画插入概率 |
 | `tomato_clock.json` | 番茄钟 | 工作/休息时长、计时器位置、动作分组 |
+| `side_hide.json` | 贴墙藏起 | 贴边触发距离、左右吸附偏移比例、拖出阈值、轻点敲敲开关 |
 
 ## show_sticker：自动发表情
 
@@ -66,6 +68,7 @@ config/plugin_config/show_sticker.json
 | `position_x` | 贴纸横向位置比例 |
 | `position_y` | 贴纸纵向位置比例 |
 
+安静模式（如 `side_hide` 生效）期间会自动隐藏当前贴纸并暂停弹出新贴纸。
 
 ## eat_files：吃文件
 
@@ -106,7 +109,7 @@ config/plugin_config/music_dance.json
 | `single_repeat_min` | 单次动作最少重复次数 |
 | `single_repeat_max` | 单次动作最多重复次数 |
 
-`phased_modes` 里的动作一定要是 `phased`，`single_modes` 里的动作一定要是 `single`。
+`phased_modes` 里的动作一定要是 `phased`，`single_modes` 里的动作一定要是 `single`。当用户把桌宠拖到屏幕边缘进入高优先级安静模式时，跳舞会自动被抢占并停止。
 
 ## tomato_clock：番茄钟
 
@@ -147,7 +150,28 @@ config/plugin_config/tomato_clock.json
 }
 ```
 
-`groups.*.modes` 里的动作都应该是适合长时间播放的 `loop` 或 `phased` 动作。
+`groups.*.modes` 里的动作都应该是适合长时间播放的 `loop` 或 `phased` 动作。若被更高优先级安静模式抢占，番茄钟会仅退让动画控制权并保留倒计时与计时窗口，退出安静模式后自动接回番茄动画。
+
+## side_hide：贴墙藏起
+
+配置文件：
+
+```text
+config/plugin_config/side_hide.json
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `enabled` | 是否启用 |
+| `edge_trigger_px` | 手动拖到屏幕左/右边缘多少像素内松手触发吸附贴墙 |
+| `snap_offset_left_ratio` | 吸附左边缘时按窗口宽度的水平偏移比例（默认 `-0.438`，随缩放自适应） |
+| `snap_offset_right_ratio` | 吸附右边缘时按窗口宽度的水平偏移比例（默认 `0.439`，随缩放自适应） |
+| `drag_exit_distance_px` | 贴墙态下按住任意可见区域拖动超过该像素后退出贴墙并无缝衔接正常拖拽 |
+| `enable_knock_on_click` | 贴墙态下轻点桌宠是否播放敲敲（`knock`）动作 |
+
+行为说明：
+- 手动拖动桌宠到屏幕左/右边缘松手即可吸附贴墙（动作 ID 固定按 `side_hide_{left|right}_{main|knock}` 解析）并进入**安静模式**：自动停止随机移动、自动待机切换、随机 single 插播、随机发表情与音乐跳舞，并阻断自动照顾及 AI 视觉动作。
+- 贴墙期间轻点可触发一次敲敲（`knock`），按住拖动超过 `drag_exit_distance_px` 会立刻解除贴墙并无缝进入常规提起拖拽；点击状态栏「回到预设位置」或切换为无素材状态（如 `ill`）也会自动退出。
 
 ## 插件开发约定
 
@@ -160,7 +184,7 @@ config/plugin_config/tomato_clock.json
 ```json
 {
   "plugins": [
-    "show_sticker"
+    "side_hide"
   ]
 }
 ```
@@ -168,7 +192,7 @@ config/plugin_config/tomato_clock.json
 对应文件：
 
 ```text
-plugins/show_sticker.py
+plugins/side_hide.py
 ```
 
 如果插件是目录形式，也可以是：
@@ -185,11 +209,82 @@ plugins/eat_files/plugin.py
 show_sticker -> ShowStickerPlugin
 music_dance -> MusicDancePlugin
 tomato_clock -> TomatoClockPlugin
+side_hide -> SideHidePlugin
 ```
 
-### 3. 插件基础接口
+### 3. 插件基础接口（v2 `PluginHost`）
 
-等我后续再补。。
+新插件统一采用 **API v2**，只接收 `PluginHost` 实例作为构造参数（旧 v1 插件缺省 `PLUGIN_API_VERSION = 1` 仍继续接收 `context` 字典以保持向后兼容）。
+
+#### 类元数据与生命周期方法
+
+```python
+from core.plugin_host import PRIORITY_QUIET_MODE
+
+class MyPlugin:
+    PLUGIN_API_VERSION = 2
+    PLUGIN_NAME = "my_plugin"
+    MENU_TITLE = "我的插件"  # 编辑器「插件开关」与右键/状态面板会自动发现
+
+    def __init__(self, host) -> None:
+        self._host = host
+        self._enabled = True
+
+    def menu_title(self) -> str:
+        return self.MENU_TITLE
+
+    def is_enabled(self) -> bool:
+        return self._enabled
+
+    def set_enabled(self, enabled: bool) -> None:
+        self._enabled = bool(enabled)
+
+    def start(self) -> None:
+        ...
+
+    def shutdown(self) -> None:
+        ...
+```
+
+> 若插件需要自定义子菜单（而非简单开关），可实现 `build_menu(self, root_menu: QMenu) -> None`。
+
+#### 动作控制权优先级常量（`core.plugin_host`）
+
+| 常量 | 数值 | 适用场景 |
+| --- | --- | --- |
+| `PRIORITY_DEFAULT` | `0` | 默认 / 最低优先级 |
+| `PRIORITY_BACKGROUND` | `10` | 后台响应型动作（如 `music_dance`） |
+| `PRIORITY_SESSION` | `20` | 持续会话型动作（如 `tomato_clock`） |
+| `PRIORITY_QUIET_MODE` | `30` | 用户主动进入的安静/独占模式（如 `side_hide`） |
+
+高优先级可抢占低优先级；抢占时 `PluginRuntime` 会**先切换 owner** 再触发旧 owner 的 `on_preempted` 回调，防止旧回调误释放新锁。
+
+#### `PluginHost` 核心方法一览（`core/plugin_host/host.py`）
+
+| 分组 | 方法 | 说明 |
+| --- | --- | --- |
+| **独占控制权** | `can_start_exclusive()` | 检查当前是否无养成活动、照顾动画或不可打断 `single` 动画运行 |
+| | `try_begin_exclusive(owner, priority, *, on_preempted=None, quiet=False)` | 申请控制权；成功后自动停 `mode_autoswitch` 并打断 `auto_move` |
+| | `end_exclusive(owner, *, resume_mode=True)` | 释放控制权、停播并解除 `visual_override`；`shutdown()` 传 `resume_mode=False` |
+| **托管式动画** | `play_phased(owner, action_id, *, loop_forever=True, loop_count=1, on_finished=None)` | 经宿主唯一通道播放分段动画并自动维护 `visual_override` |
+| | `finish_phased(owner, *, on_finished=None)` | 触发当前分段动画进入 `end` 收尾阶段 |
+| | `refresh_phased_state(owner)` | 表现状态变化后将当前循环切到新状态变体 |
+| | `stop_playback(owner)` | 立即停播当前托管动画（不释放独占锁） |
+| | `is_action_available(action_id)` / `pet_state()` | 查询当前状态下分段动作是否可播及当前表现状态 |
+| **窗口几何** | `window_rect()` / `screen_bounds()` | 获取窗口全局矩形与所在屏幕 `(geometry, availableGeometry)` |
+| | `move_window(x, y)` | 移动窗口并同步重排状态面板与聊天窗口 |
+| | `cancel_active_user_interaction()` | 立即取消正在进行的按住互动（如吸附时跳过 `raise` 收尾） |
+| **交互与信号** | `register_drag_finished_hook(callback)` | 注册拖拽松手钩子；返回 `True` 表示接管松手流程 |
+| | `set_pointer_override(owner, *, on_click=None, on_drag_start=None, drag_threshold_px=None)` / `clear_pointer_override(owner)` | 接管或解除窗口左键点击与拖拽 |
+| | `pet_state_changed` / `return_preset_requested` / `window_resized` / `drag_moved` | Qt 信号，通知表现状态变化、「回到预设位置」、窗口尺寸变化与拖拽移动 |
+
+#### v2 插件架构红线
+
+1. **只依赖 `PluginHost` 与配置模块**：禁止直接持有或访问 `PetWindow`、`PetAnimationDirector`、`SinglePlayer`、`ModeAutoSwitch`、`AutoMoveController` 或 `window._label`。
+2. **禁止直连上屏与轮询**：禁止连接 `window.set_pixmap`，禁止用 `QTimer.singleShot(50, ...)` 轮询等待动画结束。
+3. **禁止向窗口硬贴业务方法**：窗口与输入/显示控制器只保留通用宿主钩子，不写具体插件逻辑。
+4. **禁止无生命周期保护的定时回调**：所有定时器须挂载在受控 `QObject` 下并在 `shutdown()` 清理。
+5. **保持自动发现约定**：保留 `PLUGIN_NAME`、`MENU_TITLE` 与开关/生命周期方法，即可被菜单和编辑器自动识别。
 
 ## 注意事项
 

@@ -17,7 +17,7 @@ from core.interaction_map import load_interaction_map
 from core.raising.items import load_item_catalog
 from core.loader import load_action_config
 from core.mode_autoswitch import ModeAutoSwitch
-from core.plugin_host import PluginRuntime, setup_plugins
+from core.plugin_host import PluginHost, PluginRuntime, setup_plugins
 from core.raising.save_game import load_save_game, write_save_game
 from core.single_autoswitch import SingleAutoSwitch
 from core.single_player import SinglePlayer
@@ -212,17 +212,32 @@ def main() -> int:
             after_startup=win.on_startup_complete,
         )
 
-        _plugins = setup_plugins({
-            "app": app,
-            "window": win,
-            "director": director,
-            "animation_catalog": config.animation_catalog,
-            "default_mode": config.default_mode,
-            "mode_autoswitch": mode_autoswitch,
-            "plugin_runtime": plugin_runtime,
-            "single_player": single_player,
-            "auto_move": auto_move,
-        })
+        plugin_host = PluginHost(
+            app=app,
+            window=win,
+            director=director,
+            animation_catalog=config.animation_catalog,
+            default_mode=config.default_mode,
+            plugin_runtime=plugin_runtime,
+            mode_autoswitch=mode_autoswitch,
+            single_player=single_player,
+            auto_move=auto_move,
+        )
+        win.set_plugin_host(plugin_host)
+        _plugins = setup_plugins(
+            {
+                "app": app,
+                "window": win,
+                "director": director,
+                "animation_catalog": config.animation_catalog,
+                "default_mode": config.default_mode,
+                "mode_autoswitch": mode_autoswitch,
+                "plugin_runtime": plugin_runtime,
+                "single_player": single_player,
+                "auto_move": auto_move,
+            },
+            host=plugin_host,
+        )
         win.set_plugins(_plugins)
 
         def shutdown_plugins() -> None:

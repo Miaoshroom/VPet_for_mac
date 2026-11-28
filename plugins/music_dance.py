@@ -12,6 +12,7 @@ from core.app_paths import config_path, helper_binary_path, helper_python_path
 from core.playback.catalog import AnimationCatalog
 from core.playback.clip import Clip
 from core.playback.phased_player_general import PhasedSequencePlayer
+from core.plugin_host.runtime import PRIORITY_BACKGROUND
 
 
 class MusicDancePlugin(QObject):
@@ -165,7 +166,11 @@ class MusicDancePlugin(QObject):
         if first_mode_id is None:
             # 当前状态没有舞蹈素材时不接管动画
             return
-        if not self._plugin_runtime.try_begin_action(self.PLUGIN_NAME):
+        if not self._plugin_runtime.try_begin_action(
+            self.PLUGIN_NAME,
+            priority=PRIORITY_BACKGROUND,
+            on_preempted=self._on_preempted,
+        ):
             return
         current_mode = self._director.current_mode_name()
         self._fallback_mode = current_mode if current_mode not in self._phased_modes else self._default_mode
@@ -173,6 +178,12 @@ class MusicDancePlugin(QObject):
         self._stop_auto_idle()
         self._director.stop()
         self._start_next_phased(first_mode_id)
+
+    def _on_preempted(self) -> None:
+        self._dance_active = False
+        self._current_phased_mode_id = None
+        self._phased_player.stop()
+        self._stop_current_single()
 
     def _stop_dance(self) -> None:
         was_active = self._dance_active

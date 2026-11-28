@@ -102,11 +102,22 @@ def should_pause_plugins_for_press(self, behavior: InteractionBehavior) -> bool:
     return behavior.type == "press_mode" and not self._activity_system.is_active()
 
 
+def _plugin_host(self):
+    return getattr(self, "_plugin_host", None)
+
+
+def _pointer_override_active(self) -> bool:
+    host = _plugin_host(self)
+    return host is not None and bool(host.has_pointer_override())
+
+
 def reset_pointer_state(self) -> None:
     self._drag_anchor = None
     self._press_global = None
     self._press_is_drag = False
     self._press_interaction_started = False
+    self._pointer_override_pressed = False
+    self._resume_host_autoswitch_on_release = False
     self._pressed_press_behavior = InteractionBehavior(type="none")
     self._pressed_click_behavior = InteractionBehavior(type="none")
     self._pressed_drag_behavior = InteractionBehavior(type="none")
@@ -140,6 +151,7 @@ def drag_enter_event(self, event) -> None:
         self._single_active()
         or self._care_playback.is_active()
         or self._interaction_end_locked()
+        or _pointer_override_active(self)
     ):
         event.ignore()
         return
@@ -155,6 +167,7 @@ def drag_move_event(self, event) -> None:
         self._single_active()
         or self._care_playback.is_active()
         or self._interaction_end_locked()
+        or _pointer_override_active(self)
     ):
         event.ignore()
         return
@@ -169,6 +182,7 @@ def drop_event(self, event) -> None:
         self._single_active()
         or self._care_playback.is_active()
         or self._interaction_end_locked()
+        or _pointer_override_active(self)
     ):
         event.ignore()
         return
@@ -203,8 +217,20 @@ def mouse_press_event(self, e: QMouseEvent) -> None:
         if display_pos is None:
             QMainWindow.mousePressEvent(self, e)
             return
+        if _pointer_override_active(self):
+            self._press_global = e.globalPosition().toPoint()
+            self._press_is_drag = False
+            self._pointer_override_pressed = True
+            self._drag_anchor = self._press_global - self.pos()
+            self._press_interaction_started = False
+            self._pressed_press_behavior = InteractionBehavior(type="none")
+            self._pressed_click_behavior = InteractionBehavior(type="none")
+            self._pressed_drag_behavior = InteractionBehavior(type="none")
+            e.accept()
+            return
         self._press_global = e.globalPosition().toPoint()
         self._press_is_drag = False
+        self._pointer_override_pressed = False
         self._pressed_press_behavior = self._resolve_display_behavior(
             "press",
             display_pos,
@@ -242,6 +268,41 @@ def mouse_move_event(self, e: QMouseEvent) -> None:
         and self._press_global is not None
     ):
         current_global = e.globalPosition().toPoint()
+        if getattr(self, "_pointer_override_pressed", False):
+            host = _plugin_host(self)
+            if host is None or not host.has_pointer_override():
+                self._pointer_override_pressed = False
+                e.accept()
+                return
+            if not self._press_is_drag:
+                distance = (current_global - self._press_global).manhattanLength()
+                threshold = host.pointer_override_drag_threshold(
+                    QApplication.startDragDistance()
+                )
+                if distance < threshold:
+                    e.accept()
+                    return
+                self._press_is_drag = True
+                host.handle_pointer_override_drag_start()
+                if not host.has_pointer_override():
+                    self._pointer_override_pressed = False
+                    self._pressed_press_behavior = InteractionBehavior(type="press_mode")
+                    self._pressed_drag_behavior = InteractionBehavior(type="move_window")
+                    if self._should_pause_plugins_for_press(self._pressed_press_behavior):
+                        self.pause_plugins_for_interaction()
+                    self._press_interaction_started = self._handle_behavior(
+                        self._pressed_press_behavior
+                    )
+                    if self._press_interaction_started:
+                        self._resume_host_autoswitch_on_release = True
+                    else:
+                        host.resume_after_exclusive_release()
+                    if self._drag_anchor is not None:
+                        self.move(current_global - self._drag_anchor)
+                        self._reposition_status_panel()
+                        host.drag_moved.emit()
+            e.accept()
+            return
         if not self._press_is_drag:
             distance = (current_global - self._press_global).manhattanLength()
             if distance >= QApplication.startDragDistance():
@@ -250,6 +311,9 @@ def mouse_move_event(self, e: QMouseEvent) -> None:
             if self._drag_anchor is not None:
                 self.move(current_global - self._drag_anchor)
                 self._reposition_status_panel()
+                host = _plugin_host(self)
+                if host is not None:
+                    host.drag_moved.emit()
         e.accept()
         return
     QMainWindow.mouseMoveEvent(self, e)
@@ -261,15 +325,35 @@ def mouse_release_event(self, e: QMouseEvent) -> None:
         or self._care_playback.is_active()
         or self._interaction_end_locked()
     ):
+        if getattr(self, "_resume_host_autoswitch_on_release", False):
+            host = _plugin_host(self)
+            if host is not None:
+                host.resume_autoswitch()
         self._reset_pointer_state()
         e.accept()
         return
     if e.button() == Qt.MouseButton.LeftButton:
+        if getattr(self, "_pointer_override_pressed", False):
+            host = _plugin_host(self)
+            was_drag = self._press_is_drag
+            self._reset_pointer_state()
+            if not was_drag and host is not None and host.has_pointer_override():
+                host.handle_pointer_override_click()
+            e.accept()
+            return
         if not self._press_is_drag:
             self._handle_behavior(self._pressed_click_behavior)
-        if self._press_interaction_started:
-            self._director.end_interaction()
-        self.resume_plugins_after_interaction()
+        drag_taken_over = False
+        host = _plugin_host(self)
+        if self._press_is_drag and self._pressed_drag_behavior.type == "move_window":
+            if host is not None:
+                drag_taken_over = bool(host.notify_drag_finished())
+        if not drag_taken_over:
+            if self._press_interaction_started:
+                self._director.end_interaction()
+            if getattr(self, "_resume_host_autoswitch_on_release", False) and host is not None:
+                host.resume_autoswitch()
+            self.resume_plugins_after_interaction()
         self._reset_pointer_state()
         e.accept()
         return

@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "edge_trigger_px": 24,
+  "snap_offset_left_ratio": -0.438,
+  "snap_offset_right_ratio": 0.439,
+  "drag_exit_distance_px": 32,
+  "enable_knock_on_click": true
+}

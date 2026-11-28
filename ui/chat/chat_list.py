@@ -38,6 +38,13 @@ class ChatList(QScrollArea):
         self._message_rows: dict[str, QWidget] = {}
         self._sticker_resolver: StickerPathResolver | None = None
         self._avatar_paths: dict[ChatSender, Path] = {}
+        self._scroll_bottom_timer = QTimer(self)
+        self._scroll_bottom_timer.setSingleShot(True)
+        self._scroll_bottom_timer.timeout.connect(self._scroll_to_bottom_now)
+        self._prepend_scroll_timer = QTimer(self)
+        self._prepend_scroll_timer.setSingleShot(True)
+        self._prepend_scroll_timer.timeout.connect(self._on_prepend_scroll_timeout)
+        self._pending_prepend_scroll: tuple[int, int, int] | None = None
         self.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
 
     def set_stickers(
@@ -70,10 +77,7 @@ class ChatList(QScrollArea):
             new_rows[message.id] = row
             self._layout.insertWidget(index, row)
         self._message_rows = {**new_rows, **self._message_rows}
-        QTimer.singleShot(
-            0,
-            lambda: self._restore_prepend_scroll(previous_value, previous_maximum),
-        )
+        self._schedule_prepend_scroll(previous_value, previous_maximum, attempts=0)
         return len(new_messages)
 
     def add_message(self, message: ChatMessage, *, scroll: bool = True) -> None:
@@ -108,6 +112,9 @@ class ChatList(QScrollArea):
         return list(self._message_rows)
 
     def clear(self) -> None:
+        self._pending_prepend_scroll = None
+        self._scroll_bottom_timer.stop()
+        self._prepend_scroll_timer.stop()
         self._typing_row = None
         self._message_rows.clear()
         while self._layout.count():
@@ -119,11 +126,28 @@ class ChatList(QScrollArea):
         self._layout.addStretch(1)
 
     def scroll_to_bottom(self) -> None:
-        QTimer.singleShot(0, self._scroll_to_bottom_now)
+        self._scroll_bottom_timer.start(0)
 
     def _scroll_to_bottom_now(self) -> None:
         bar = self.verticalScrollBar()
         bar.setValue(bar.maximum())
+
+    def _schedule_prepend_scroll(
+        self,
+        previous_value: int,
+        previous_maximum: int,
+        attempts: int = 0,
+    ) -> None:
+        self._pending_prepend_scroll = (previous_value, previous_maximum, attempts)
+        self._prepend_scroll_timer.start(0)
+
+    def _on_prepend_scroll_timeout(self) -> None:
+        pending = self._pending_prepend_scroll
+        if pending is None:
+            return
+        self._pending_prepend_scroll = None
+        previous_value, previous_maximum, attempts = pending
+        self._restore_prepend_scroll(previous_value, previous_maximum, attempts)
 
     def _restore_prepend_scroll(
         self,
@@ -134,13 +158,10 @@ class ChatList(QScrollArea):
         bar = self.verticalScrollBar()
         added_range = bar.maximum() - previous_maximum
         if added_range <= 0 and attempts < 3:
-            QTimer.singleShot(
-                0,
-                lambda: self._restore_prepend_scroll(
-                    previous_value,
-                    previous_maximum,
-                    attempts + 1,
-                ),
+            self._schedule_prepend_scroll(
+                previous_value,
+                previous_maximum,
+                attempts + 1,
             )
             return
         bar.setValue(previous_value + max(0, added_range))

@@ -76,6 +76,7 @@ class FakeDirector:
         self.ended_interactions = 0
         self.stopped_interactions = 0
         self.set_states: list[str] = []
+        self.set_state_resumes: list[bool] = []
 
     def current_mode_name(self) -> str:
         return self.current_mode
@@ -101,9 +102,9 @@ class FakeDirector:
         return self.pet_state_value
 
     def set_pet_state(self, pet_state: str, *, resume: bool = True) -> None:
-        del resume
         self.pet_state_value = pet_state
         self.set_states.append(pet_state)
+        self.set_state_resumes.append(resume)
 
     def start_default_mode(self) -> None:
         self.current_mode = "default"
@@ -541,6 +542,27 @@ class VisualStateBridgeTest(unittest.TestCase):
 
         self.assertTrue(result.applied)
         self.assertEqual(director.pet_state(), "ill")
+
+    def test_visual_state_syncs_without_resume_when_background_sync_allowed(self) -> None:
+        director = FakeDirector()
+        state = PetState(health=10)
+        bridge = VisualStateBridge(
+            state,
+            director,
+            action_blocked=lambda: True,
+            single_active=lambda: False,
+            activity_animation_active=lambda: False,
+            allow_background_state_sync=lambda: True,
+        )
+        director.visual_override_active = True
+
+        result = bridge.request_update()
+
+        self.assertTrue(result.applied)
+        self.assertFalse(result.pending)
+        self.assertEqual(director.pet_state(), "ill")
+        self.assertEqual(director.set_state_resumes, [False])
+        self.assertIsNone(bridge.pending_state())
 
 
 if __name__ == "__main__":

@@ -480,6 +480,7 @@ class VisualStateBridge:
         single_active: Callable[[], bool],
         activity_animation_active: Callable[[], bool],
         care_animation_active: Callable[[], bool] | None = None,
+        allow_background_state_sync: Callable[[], bool] | None = None,
     ) -> None:
         self._pet_state = pet_state
         self._director = director
@@ -487,6 +488,7 @@ class VisualStateBridge:
         self._single_active = single_active
         self._activity_animation_active = activity_animation_active
         self._care_animation_active = care_animation_active or (lambda: False)
+        self._allow_background_state_sync = allow_background_state_sync or (lambda: False)
         self._pending_state: VisualPetState | None = None
 
     def pending_state(self) -> VisualPetState | None:
@@ -503,21 +505,23 @@ class VisualStateBridge:
                 applied=False,
                 pending=False,
             )
-        if not self._can_apply_now():
-            self._pending_state = suggested
-            return VisualStateResult(
-                suggested_state=suggested,
-                current_state=current,
-                applied=False,
-                pending=True,
-                message="表现状态已等待空闲后应用。",
-            )
-        return self._apply(suggested)
+        if self._can_apply_now():
+            return self._apply(suggested, resume=True)
+        if self._can_sync_without_resume():
+            return self._apply(suggested, resume=False)
+        self._pending_state = suggested
+        return VisualStateResult(
+            suggested_state=suggested,
+            current_state=current,
+            applied=False,
+            pending=True,
+            message="表现状态已等待空闲后应用。",
+        )
 
     def apply_pending_if_possible(self) -> VisualStateResult:
         if self._pending_state is None:
             return self.request_update()
-        if not self._can_apply_now():
+        if not self._can_apply_now() and not self._can_sync_without_resume():
             return VisualStateResult(
                 suggested_state=self._pending_state,
                 current_state=self._director.pet_state(),
@@ -527,9 +531,14 @@ class VisualStateBridge:
             )
         return self.request_update()
 
-    def _apply(self, visual_state: VisualPetState) -> VisualStateResult:
+    def _apply(
+        self,
+        visual_state: VisualPetState,
+        *,
+        resume: bool = True,
+    ) -> VisualStateResult:
         try:
-            self._director.set_pet_state(visual_state, resume=True)
+            self._director.set_pet_state(visual_state, resume=resume)
         except (KeyError, ValueError) as exc:
             self._pending_state = visual_state
             return VisualStateResult(
@@ -552,6 +561,14 @@ class VisualStateBridge:
             self._action_blocked()
             or self._single_active()
             or self._director.is_visual_override_active()
+            or self._director.is_interaction_active()
+            or self._activity_animation_active()
+            or self._care_animation_active()
+        )
+
+    def _can_sync_without_resume(self) -> bool:
+        return self._allow_background_state_sync() and not (
+            self._single_active()
             or self._director.is_interaction_active()
             or self._activity_animation_active()
             or self._care_animation_active()

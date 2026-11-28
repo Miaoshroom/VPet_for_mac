@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QMenu
 from core.app_paths import config_path
 from core.playback.catalog import AnimationCatalog
 from core.playback.phased_player_general import PhasedSequencePlayer
+from core.plugin_host.runtime import PRIORITY_SESSION
 from plugins.tomato_clock.timer_window import TomatoClockWindow
 
 TICK_MS = 1000
@@ -249,13 +250,28 @@ class TomatoClockPlugin:
             return True
         if self._single_player.is_active():
             return False
-        if not self._plugin_runtime.try_begin_action(self.PLUGIN_NAME):
+        if not self._plugin_runtime.try_begin_action(
+            self.PLUGIN_NAME,
+            priority=PRIORITY_SESSION,
+            on_preempted=self._on_preempted,
+        ):
             return False
         self._has_action_control = True
         self._mode_autoswitch.stop()
         if self._auto_move is not None:
             self._auto_move.interrupt()
         return True
+
+    def _on_preempted(self) -> None:
+        # 被高优先级动作抢占时仅退让动画控制权，保留倒计时与计时小窗
+        self._interaction_paused = False
+        self._waiting_for_phase_animation = False
+        self._stopping = False
+        self._restart_after_manual_animation = False
+        self._animation_active = False
+        self._took_animation_control = False
+        self._has_action_control = False
+        self._phased_player.stop()
 
     def _finish_animation_then_end_control(self) -> None:
         if self._phased_player.is_active():

@@ -21,6 +21,7 @@ class ShowStickerPlugin:
 
     def __init__(self, context) -> None:
         self._window = context["window"]
+        self._plugin_runtime = context.get("plugin_runtime")
         self._settings = _load_settings()
         self._enabled = bool(self._settings["enabled"])
         self._timer = QTimer(self._window)
@@ -32,6 +33,10 @@ class ShowStickerPlugin:
         self._label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._label.setScaledContents(True)
         self._label.hide()
+        if self._plugin_runtime is not None:
+            add_listener = getattr(self._plugin_runtime, "add_quiet_listener", None)
+            if callable(add_listener):
+                add_listener(self._on_quiet_changed)
 
     def menu_title(self) -> str:
         return self.MENU_TITLE
@@ -70,6 +75,8 @@ class ShowStickerPlugin:
 
     def _show_random_sticker(self) -> None:
         self._reset_interval()
+        if self._plugin_runtime is not None and self._plugin_runtime.quiet_active():
+            return
         sticker_names = tuple(str(name) for name in self._settings.get("stickers", []))
         if not sticker_names:
             return
@@ -101,6 +108,11 @@ class ShowStickerPlugin:
         x = area.x() + round(max_x * x_ratio)
         y = area.y() + round(max_y * y_ratio)
         self._label.move(x, y)
+
+    def _on_quiet_changed(self, active: bool) -> None:
+        if active:
+            self._hide_timer.stop()
+            self._hide_sticker()
 
     def _hide_sticker(self) -> None:
         self._label.hide()
