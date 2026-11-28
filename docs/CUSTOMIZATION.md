@@ -193,6 +193,9 @@ press_mode.start
 | `moves` | 自动移动可选动作列表 |
 | `boundary_px` | 桌宠可以靠近屏幕边缘的范围 |
 | `distance_min_px` | 单次移动的最低距离 |
+| `distance_max_px` | 单次移动的最高距离（同时作为方向加权上限，0 表示不限制） |
+| `edge_snap_chance` | 水平移动接近左右边缘时直接走到墙根的概率（0~1） |
+| `wall_climb_chance` | 水平移动走到左右墙根后顺势衔接爬墙的概率（0~1） |
 
 注意事项：`mode` 必须是一个已注册动作，通常要选带方向感的动作，比如 `walk_left`、`crawl_right`、`climb_left`。
 

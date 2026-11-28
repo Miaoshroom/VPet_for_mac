@@ -81,5 +81,8 @@
     "top": 0,
     "bottom": 100
   },
-  "distance_min_px": 1200
+  "distance_min_px": 120,
+  "distance_max_px": 450,
+  "edge_snap_chance": 0.2,
+  "wall_climb_chance": 0.7
 }
