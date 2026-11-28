@@ -19,6 +19,7 @@ from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QApplication
 
 from core.playback.clip import Clip, Mode
+from core.playback.phased_player_general import PhasedSequencePlayer
 from core.plugin_host import (
     PRIORITY_BACKGROUND,
     PRIORITY_QUIET_MODE,
@@ -285,6 +286,57 @@ class PluginHostAndLoaderTest(unittest.TestCase):
         with patch("core.plugin_host.loader._load_plugin_creators", return_value=[V2Plugin]):
             with self.assertRaises(ValueError):
                 setup_plugins(context)
+
+    def test_phased_loop_entered_signal_and_host_token_invalidation(self) -> None:
+        player = PhasedSequencePlayer(self.app)
+        entered: list[bool] = []
+        player.loop_entered.connect(lambda: entered.append(True))
+        mode = _phased_mode(self._frame_path, "climb_left")
+        self.assertTrue(player.play_forever(mode))
+        player._on_clip_finished()  # start -> loop
+        self.assertEqual(entered, [True])
+        player._on_clip_finished()  # loop -> loop 不重复触发
+        self.assertEqual(entered, [True])
+        self.assertTrue(player.switch_to_loop(mode))  # switch_to_loop 不触发
+        self.assertEqual(entered, [True])
+        player.stop()
+
+        host, *_ = self._build_host()
+        self.assertTrue(host.try_begin_exclusive("side_hide", PRIORITY_QUIET_MODE, quiet=True))
+        callbacks: list[str] = []
+        self.assertTrue(
+            host.play_phased(
+                "side_hide",
+                "side_hide_left_main",
+                on_loop_entered=lambda: callbacks.append("first"),
+            )
+        )
+        # 被新播放、finish_phased 或 stop_playback 取代后，旧 token 不得触发
+        stale_token = host._playback_token
+        self.assertTrue(
+            host.play_phased(
+                "side_hide",
+                "side_hide_left_knock",
+                on_loop_entered=lambda: callbacks.append("second"),
+            )
+        )
+        host._playback_on_loop_entered = (stale_token, lambda: callbacks.append("stale"))
+        host._on_phased_loop_entered()
+        self.assertEqual(callbacks, [])
+
+        self.assertTrue(
+            host.play_phased(
+                "side_hide",
+                "side_hide_left_main",
+                on_loop_entered=lambda: callbacks.append("third"),
+            )
+        )
+        host._phased_player._on_clip_finished()
+        self.assertEqual(callbacks, ["third"])
+        host.finish_phased("side_hide")
+        self.assertIsNone(host._playback_on_loop_entered)
+        host.stop_playback("side_hide")
+        host.end_exclusive("side_hide", resume_mode=False)
 
 
 if __name__ == "__main__":

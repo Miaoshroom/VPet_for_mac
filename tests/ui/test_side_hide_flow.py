@@ -31,6 +31,7 @@ from editor.tabs.plugins import _discover_plugins
 from plugins.music_dance import MusicDancePlugin
 from plugins.show_sticker import ShowStickerPlugin
 from plugins.side_hide import (
+    STATE_DESCENDING,
     STATE_EXITING,
     STATE_HIDING_KNOCK,
     STATE_HIDING_MAIN,
@@ -110,6 +111,8 @@ class SideHideFlowTest(unittest.TestCase):
             ("side_hide_left_knock", "左侧藏起敲敲", "phased", non_ill),
             ("side_hide_right_main", "右侧藏起", "phased", non_ill),
             ("side_hide_right_knock", "右侧藏起敲敲", "phased", non_ill),
+            ("climb_left", "左侧爬墙", "phased", non_ill),
+            ("climb_right", "右侧爬墙", "phased", non_ill),
         ]
         clips = {aid: {st: _entry(self._frame_path, aid, kind) for st in states} for aid, _, kind, states in action_defs}
         specs = {aid: ActionSpec(id=aid, title=title, type=kind) for aid, title, kind, _ in action_defs}
@@ -428,6 +431,126 @@ class SideHideFlowTest(unittest.TestCase):
         self.assertEqual((director.pet_state(), side_hide.state()), ("ill", STATE_EXITING))
         self.assertTrue(_wait_until(self.app, lambda: side_hide.state() == STATE_IDLE and not runtime.action_active()))
         self.assertEqual((win.x(), director.is_visual_override_active()), (0, False))
+
+    def test_left_and_right_auto_descend_full_flow_and_fractional_speed(self) -> None:
+        # 左侧低速分数步进（10 px/s -> 0.33 px/tick）沿墙爬到底（available bottom=870-200=670）
+        env = self._build_env(
+            side_hide_settings={
+                "auto_descend_enabled": True,
+                "auto_descend_min_ms": 20,
+                "auto_descend_max_ms": 20,
+                "descend_speed_px_per_sec": 10,
+            }
+        )
+        win, director, runtime, side_hide = env["win"], env["director"], env["runtime"], env["side_hide"]
+
+        self._drag_pet_to(win, QPoint(5, 625))
+        self.assertEqual(win.pos(), QPoint(-88, 625))
+        self.assertTrue(_wait_until(self.app, lambda: side_hide.state() == STATE_DESCENDING))
+        # climb_left.start -> loop 后进入下滑，x 切到 round(200 * -0.28) = -56
+        self.assertEqual(win.x(), -56)
+        self.assertTrue(_wait_until(self.app, lambda: side_hide._descend_move_timer.isActive()))
+        for _ in range(4):
+            side_hide._on_descend_tick()
+        self.assertGreater(win.y(), 625)
+
+        # 加速收尾：直接推进到底部触发 climb_left.end，最终 clamp 到 (0, 670) 并恢复 default + autoswitch
+        side_hide._descend_speed_px_per_sec = 4000.0
+        self.assertTrue(_wait_until(self.app, lambda: side_hide.state() == STATE_IDLE and not runtime.action_active(), timeout_ms=1500))
+        self.assertEqual(win.pos(), QPoint(0, 670))
+        self.assertEqual(director.current_mode_name(), "default")
+        self.assertTrue(env["mode_autoswitch"].isActive())
+
+        # 右侧 descend_to_bottom() -> climb_right x=1440-200+56=1296，最终 clamp 到 (1240, 670)
+        win.move(500, 600)
+        side_hide._auto_descend_enabled = False
+        self._drag_pet_to(win, QPoint(1225, 600))
+        self.assertEqual(win.pos(), QPoint(1328, 600))
+        self.assertTrue(side_hide.descend_to_bottom())
+        self.assertEqual((side_hide.state(), win.x()), (STATE_DESCENDING, 1296))
+        self.assertTrue(_wait_until(self.app, lambda: side_hide.state() == STATE_IDLE and not runtime.action_active(), timeout_ms=1500))
+        self.assertEqual(win.pos(), QPoint(1240, 670))
+
+    def test_descend_near_bottom_knock_deferral_and_disabled_auto_descend(self) -> None:
+        env_off = self._build_env(side_hide_settings={"auto_descend_enabled": False})
+        self._drag_pet_to(env_off["win"], QPoint(5, 300))
+        self.assertFalse(env_off["side_hide"]._auto_descend_timer.isActive())
+
+        # 近底部（y=650，距 670 不足 36px）：从 HIDING_MAIN 走 side_hide_left_main.end 退回 (0, 650)
+        env = self._build_env(side_hide_settings={"auto_descend_min_ms": 40, "auto_descend_max_ms": 40})
+        win, runtime, side_hide = env["win"], env["runtime"], env["side_hide"]
+        self._drag_pet_to(win, QPoint(5, 650))
+        self.assertTrue(side_hide.descend_to_bottom())
+        self.assertEqual(side_hide.state(), STATE_EXITING)
+        self.assertTrue(_wait_until(self.app, lambda: side_hide.state() == STATE_IDLE and not runtime.action_active()))
+        self.assertEqual(win.pos(), QPoint(0, 650))
+
+        # HIDING_KNOCK 期间：点击先重置空闲计时器；主动调用 descend_to_bottom() 则延后至 knock 结束再下降
+        win.move(500, 300)
+        self._drag_pet_to(win, QPoint(5, 300))
+        side_hide._auto_descend_timer.start(5)
+        self._drag_seq(win, QPoint(30, 30), [QPoint(5, 0)])
+        self.assertEqual(side_hide.state(), STATE_HIDING_KNOCK)
+        self.assertGreater(side_hide._auto_descend_timer.remainingTime(), 10)
+        self.assertTrue(side_hide.descend_to_bottom())
+        self.assertEqual(side_hide.state(), STATE_HIDING_KNOCK)
+        self.assertTrue(_wait_until(self.app, lambda: side_hide.state() == STATE_DESCENDING))
+
+        # 近底部 knock 延后降落：knock 结束后直接 clamp 到 (0, 650) 并恢复默认
+        side_hide.set_enabled(False)
+        side_hide.set_enabled(True)
+        win.move(500, 650)
+        self._drag_pet_to(win, QPoint(5, 650))
+        self._drag_seq(win, QPoint(30, 30), [QPoint(5, 0)])
+        self.assertTrue(side_hide.descend_to_bottom())
+        self.assertTrue(_wait_until(self.app, lambda: side_hide.state() == STATE_IDLE and not runtime.action_active()))
+        self.assertEqual(win.pos(), QPoint(0, 650))
+
+    def test_descend_interruptions_drag_resize_pet_state_and_shutdown(self) -> None:
+        env = self._build_env(side_hide_settings={"auto_descend_enabled": False, "descend_speed_px_per_sec": 120})
+        win, director, runtime, side_hide = env["win"], env["director"], env["runtime"], env["side_hide"]
+
+        # 1) 下滑中缩放窗口重算 climb_x；拖出 > 32px 立即停表并切入 raise，不残留滑动
+        self._drag_pet_to(win, QPoint(5, 250))
+        self.assertTrue(side_hide.descend_to_bottom())
+        self.assertTrue(_wait_until(self.app, lambda: side_hide._descend_move_timer.isActive()))
+        with patch("ui.pet_window_parts.display_controller.save_display_size_to_json"):
+            win._zoom(-40)
+            self.app.processEvents()
+            self.assertEqual((win.width(), win.x()), (160, round(160 * -0.28)))
+            win._restore_default_size()
+            self.app.processEvents()
+            self.assertEqual((win.width(), win.x()), (200, -56))
+
+        start_g = self._drag_seq(win, QPoint(30, 30), [QPoint(300, 10)], release=False)
+        self.assertEqual((side_hide.state(), director.is_interaction_active()), (STATE_IDLE, True))
+        self.assertFalse(side_hide._descend_move_timer.isActive())
+        pos_after_drag = win.pos()
+        self.app.processEvents()
+        self.assertEqual(win.pos(), pos_after_drag)
+        win.mouseReleaseEvent(self._mouse(QEvent.Type.MouseButtonRelease, QPoint(30, 30), start_g + QPoint(300, 10), Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton))
+
+        # 2) 下滑中切到 happy 保持下滑并刷新动作，切到 ill 立即退出并 clamp 回屏内
+        win.move(500, 250)
+        self._drag_pet_to(win, QPoint(5, 250))
+        self.assertTrue(side_hide.descend_to_bottom())
+        self.assertTrue(_wait_until(self.app, lambda: side_hide._descend_move_timer.isActive()))
+        director.set_pet_state("happy")
+        self.assertEqual(side_hide.state(), STATE_DESCENDING)
+        self.assertTrue(side_hide._descend_move_timer.isActive())
+        director.set_pet_state("ill")
+        self.assertEqual((side_hide.state(), win.x()), (STATE_IDLE, 0))
+        self.assertFalse(side_hide._descend_move_timer.isActive())
+
+        # 3) 下滑中 set_enabled(False) / shutdown() 停止全部定时器并清理状态
+        win.move(500, 250)
+        self._drag_pet_to(win, QPoint(5, 250))
+        self.assertTrue(side_hide.descend_to_bottom())
+        side_hide.shutdown()
+        self.assertEqual(side_hide.state(), STATE_IDLE)
+        self.assertFalse(side_hide._descend_move_timer.isActive())
+        self.assertFalse(side_hide._auto_descend_timer.isActive())
+        self.assertFalse(runtime.action_active())
 
 
 if __name__ == "__main__":

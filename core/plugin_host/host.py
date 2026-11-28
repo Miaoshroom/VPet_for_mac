@@ -60,10 +60,12 @@ class PluginHost(QObject):
 
         self._phased_player = PhasedSequencePlayer(self)
         self._phased_player.frame_changed.connect(self._window.set_pixmap)
+        self._phased_player.loop_entered.connect(self._on_phased_loop_entered)
         self._visual_override_owner: str | None = None
         self._playback_owner: str | None = None
         self._playback_action_id: str | None = None
         self._playback_on_finished: Callable[[], None] | None = None
+        self._playback_on_loop_entered: tuple[int, Callable[[], None]] | None = None
         self._playback_token = 0
         self._fallback_mode: str = default_mode
         self._drag_finished_hooks: list[Callable[[], bool]] = []
@@ -157,6 +159,7 @@ class PluginHost(QObject):
         loop_forever: bool = True,
         loop_count: int = 1,
         on_finished: Callable[[], None] | None = None,
+        on_loop_entered: Callable[[], None] | None = None,
     ) -> bool:
         if self._plugin_runtime.action_owner() != owner:
             return False
@@ -173,6 +176,7 @@ class PluginHost(QObject):
         self._playback_owner = owner
         self._playback_action_id = action_id
         self._playback_on_finished = on_finished
+        self._playback_on_loop_entered = (token, on_loop_entered) if on_loop_entered is not None else None
 
         def _handle_finished() -> None:
             if token != self._playback_token:
@@ -200,6 +204,7 @@ class PluginHost(QObject):
     def finish_phased(self, owner: str, *, on_finished: Callable[[], None] | None = None) -> bool:
         if self._playback_owner != owner or not self._phased_player.is_active():
             return False
+        self._playback_on_loop_entered = None
         if on_finished is not None:
             self._playback_on_finished = on_finished
         return self._phased_player.finish()
@@ -214,6 +219,7 @@ class PluginHost(QObject):
         mode = self._resolve_phased_mode(self._playback_action_id)
         if mode is None:
             return False
+        self._playback_on_loop_entered = None
         return self._phased_player.switch_to_loop(
             mode,
             mode_factory=self._mode_factory(self._playback_action_id),
@@ -227,6 +233,7 @@ class PluginHost(QObject):
         ):
             return
         self._playback_token += 1
+        self._playback_on_loop_entered = None
         self._phased_player.stop()
         if self._playback_owner == owner:
             self._clear_playback_state()
@@ -308,6 +315,13 @@ class PluginHost(QObject):
         self._playback_owner = None
         self._playback_action_id = None
         self._playback_on_finished = None
+        self._playback_on_loop_entered = None
+
+    def _on_phased_loop_entered(self) -> None:
+        entry = self._playback_on_loop_entered
+        self._playback_on_loop_entered = None
+        if entry is not None and entry[0] == self._playback_token:
+            entry[1]()
 
     def _cleanup_owner_resources(self, owner: str) -> None:
         self.clear_pointer_override(owner)

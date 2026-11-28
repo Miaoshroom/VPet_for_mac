@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import random
+from collections.abc import Callable
 from typing import Any
+
+from PyQt6.QtCore import Qt, QTimer
 
 from core.app_paths import config_path
 from core.plugin_host.runtime import PRIORITY_QUIET_MODE
@@ -11,9 +15,12 @@ from core.plugin_host.runtime import PRIORITY_QUIET_MODE
 STATE_IDLE = "idle"
 STATE_HIDING_MAIN = "hiding_main"
 STATE_HIDING_KNOCK = "hiding_knock"
+STATE_DESCENDING = "descending"
 STATE_EXITING = "exiting"
 
-_CLAMP_EXIT_REASONS = frozenset({"state_unavailable", "disabled", "play_failed"})
+_CLAMP_EXIT_REASONS = frozenset({"state_unavailable", "disabled", "play_failed", "descend_to_bottom"})
+_DESCEND_TICK_MS = 33
+_DESCEND_MIN_DISTANCE_PX = 36
 
 
 class SideHidePlugin:
@@ -21,22 +28,46 @@ class SideHidePlugin:
     PLUGIN_NAME = "side_hide"
     MENU_TITLE = "贴墙藏起"
 
-    def __init__(self, host, *, settings: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        host,
+        *,
+        settings: dict[str, Any] | None = None,
+        random_int: Callable[[int, int], int] = random.randint,
+    ) -> None:
         self._host = host
+        self._random_int = random_int
         cfg = settings if settings is not None else _load_settings()
 
         self._enabled = bool(cfg.get("enabled", True))
         self._edge_trigger_px = max(0, int(cfg.get("edge_trigger_px", 24)))
         self._snap_offset_left_ratio = float(cfg.get("snap_offset_left_ratio", -0.438))
         self._snap_offset_right_ratio = float(cfg.get("snap_offset_right_ratio", 0.439))
+        self._climb_offset_left_ratio = float(cfg.get("climb_offset_left_ratio", -0.28))
+        self._climb_offset_right_ratio = float(cfg.get("climb_offset_right_ratio", 0.28))
         self._drag_exit_distance_px = max(1, int(cfg.get("drag_exit_distance_px", 32)))
         self._enable_knock_on_click = bool(cfg.get("enable_knock_on_click", True))
+        self._auto_descend_enabled = bool(cfg.get("auto_descend_enabled", True))
+        max_ms = max(0, int(cfg.get("auto_descend_max_ms", 3600000)))
+        self._auto_descend_max_ms = max_ms
+        self._auto_descend_min_ms = min(max(0, int(cfg.get("auto_descend_min_ms", 1800000))), max_ms)
+        self._descend_speed_px_per_sec = max(1.0, float(cfg.get("descend_speed_px_per_sec", 110)))
 
         self._state = STATE_IDLE
         self._side: str | None = None
         self._session_token = 0
         self._drag_out_origin_side: str | None = None
         self._drag_out_cleared_edge = False
+        self._pending_descend = False
+        self._descend_y: float | None = None
+
+        self._auto_descend_timer = QTimer(host)
+        self._auto_descend_timer.setSingleShot(True)
+        self._auto_descend_timer.timeout.connect(self.descend_to_bottom)
+        self._descend_move_timer = QTimer(host)
+        self._descend_move_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._descend_move_timer.setInterval(_DESCEND_TICK_MS)
+        self._descend_move_timer.timeout.connect(self._on_descend_tick)
 
         host.register_drag_finished_hook(self._on_drag_finished)
         host.drag_moved.connect(self._on_drag_moved)
@@ -56,6 +87,7 @@ class SideHidePlugin:
             return
         self._enabled = enabled
         if not enabled:
+            self._clear_descend()
             self._clear_drag_out_tracking()
             if self._state != STATE_IDLE:
                 self._exit_hide(reason="disabled", immediate=True, resume_mode=True)
@@ -65,6 +97,7 @@ class SideHidePlugin:
 
     def shutdown(self) -> None:
         self._enabled = False
+        self._clear_descend()
         self._clear_drag_out_tracking()
         if self._state != STATE_IDLE:
             self._exit_hide(reason="shutdown", immediate=True, resume_mode=False)
@@ -74,6 +107,18 @@ class SideHidePlugin:
 
     def side(self) -> str | None:
         return self._side
+
+    def descend_to_bottom(self) -> bool:
+        if self._state == STATE_HIDING_MAIN:
+            self._auto_descend_timer.stop()
+            self._pending_descend = False
+            self._exit_hide(reason="descend_to_bottom", immediate=False, resume_mode=True)
+            return True
+        if self._state == STATE_HIDING_KNOCK:
+            self._auto_descend_timer.stop()
+            self._pending_descend = True
+            return True
+        return False
 
     def _on_drag_moved(self) -> None:
         if self._drag_out_origin_side is None or self._drag_out_cleared_edge:
@@ -97,7 +142,7 @@ class SideHidePlugin:
 
         if origin_side is not None and not cleared_edge and side == origin_side:
             # 同一拖出手势未离开原侧触发区即松手：不再回吸，若仍在屏外则 clamp 回屏幕内
-            self._clamp_window_into_screen_x(rect, screen_rect)
+            self._clamp_window_into_screen(rect, screen_rect)
             return False
 
         if side is None or not self._host.can_start_exclusive():
@@ -122,6 +167,7 @@ class SideHidePlugin:
         self._session_token += 1
         self._side = side
         self._state = STATE_HIDING_MAIN
+        self._clear_descend()
         self._host.set_pointer_override(
             self.PLUGIN_NAME,
             on_click=self._on_hide_click,
@@ -132,6 +178,7 @@ class SideHidePlugin:
         if not self._host.play_phased(self.PLUGIN_NAME, main_action, loop_forever=True):
             self._exit_hide(reason="play_failed", immediate=True, resume_mode=True)
             return False
+        self._schedule_auto_descend()
         return True
 
     def _on_hide_click(self) -> None:
@@ -150,12 +197,21 @@ class SideHidePlugin:
             loop_count=1,
             on_finished=lambda: self._on_knock_finished(token),
         )
-        if not started:
+        if started:
+            self._schedule_auto_descend()
+        else:
             self._state = STATE_HIDING_MAIN
 
     def _on_knock_finished(self, token: int) -> None:
         if token != self._session_token or self._state != STATE_HIDING_KNOCK:
             return
+        if self._pending_descend:
+            self._pending_descend = False
+            if self._begin_descend(token):
+                return
+            self._complete_exit("descend_to_bottom", resume_mode=True, stop_playback=False)
+            return
+
         main_action = self._action_for(self._side, "main")
         if not main_action or not self._host.is_action_available(main_action):
             self._exit_hide(reason="state_unavailable", immediate=True, resume_mode=True)
@@ -165,7 +221,7 @@ class SideHidePlugin:
             self._exit_hide(reason="play_failed", immediate=True, resume_mode=True)
 
     def _on_hide_drag_start(self) -> None:
-        if self._state not in (STATE_HIDING_MAIN, STATE_HIDING_KNOCK, STATE_EXITING):
+        if self._state not in (STATE_HIDING_MAIN, STATE_HIDING_KNOCK, STATE_DESCENDING, STATE_EXITING):
             return
         self._drag_out_origin_side = self._side
         self._drag_out_cleared_edge = False
@@ -178,39 +234,150 @@ class SideHidePlugin:
             self._exit_hide(reason="return_preset", immediate=True, resume_mode=True)
 
     def _on_window_resized(self) -> None:
-        if self._state not in (STATE_HIDING_MAIN, STATE_HIDING_KNOCK, STATE_EXITING):
-            return
         if self._side not in ("left", "right"):
             return
-        rect = self._host.window_rect()
-        screen_rect, available_rect = self._host.screen_bounds()
-        snap_x, snap_y = self._compute_snap_position(self._side, rect, screen_rect, available_rect)
-        if (rect.x(), rect.y()) != (snap_x, snap_y):
-            self._host.move_window(snap_x, snap_y)
+        if self._state in (STATE_HIDING_MAIN, STATE_HIDING_KNOCK, STATE_EXITING):
+            rect = self._host.window_rect()
+            screen_rect, available_rect = self._host.screen_bounds()
+            snap_x, snap_y = self._compute_snap_position(self._side, rect, screen_rect, available_rect)
+            if (rect.x(), rect.y()) != (snap_x, snap_y):
+                self._host.move_window(snap_x, snap_y)
+            return
+        if self._state == STATE_DESCENDING:
+            rect = self._host.window_rect()
+            screen_rect, available_rect = self._host.screen_bounds()
+            climb_x = self._edge_x(self._side, rect, screen_rect, self._climb_ratio_for(self._side))
+            bottom_y = self._bottom_y(rect, available_rect)
+            current_y = self._descend_y if self._descend_y is not None else float(rect.top())
+            if current_y >= bottom_y:
+                self._descend_move_timer.stop()
+                self._descend_y = float(bottom_y)
+                self._host.move_window(climb_x, bottom_y)
+                self._exit_hide(reason="descend_to_bottom", immediate=False, resume_mode=True)
+                return
+            target_y = max(available_rect.top(), min(round(current_y), bottom_y))
+            self._descend_y = float(target_y)
+            if (rect.x(), rect.y()) != (climb_x, target_y):
+                self._host.move_window(climb_x, target_y)
 
     def _on_pet_state_changed(self, _pet_state: str) -> None:
-        if self._state not in (STATE_HIDING_MAIN, STATE_HIDING_KNOCK):
+        if self._state in (STATE_HIDING_MAIN, STATE_HIDING_KNOCK):
+            main_action = self._action_for(self._side, "main")
+            if not main_action or not self._host.is_action_available(main_action):
+                self._exit_hide(reason="state_unavailable", immediate=False, resume_mode=True)
+                return
+            if self._state == STATE_HIDING_MAIN:
+                self._host.refresh_phased_state(self.PLUGIN_NAME)
             return
-        main_action = self._action_for(self._side, "main")
-        if not main_action or not self._host.is_action_available(main_action):
-            self._exit_hide(reason="state_unavailable", immediate=False, resume_mode=True)
-            return
-        if self._state == STATE_HIDING_MAIN:
-            self._host.refresh_phased_state(self.PLUGIN_NAME)
+        if self._state == STATE_DESCENDING:
+            climb_action = self._climb_action_for(self._side)
+            if not climb_action or not self._host.is_action_available(climb_action):
+                self._exit_hide(reason="state_unavailable", immediate=True, resume_mode=True)
+                return
+            if (
+                self._host.refresh_phased_state(self.PLUGIN_NAME)
+                and not self._descend_move_timer.isActive()
+            ):
+                self._start_descend_motion(self._session_token)
 
     def _on_preempted(self) -> None:
         self._session_token += 1
         self._state = STATE_IDLE
         self._side = None
         self._clear_drag_out_tracking()
-        self._clamp_window_into_screen_x()
+        self._clear_descend()
+        self._clamp_window_into_screen()
+
+    def _schedule_auto_descend(self) -> None:
+        self._auto_descend_timer.stop()
+        if not self._auto_descend_enabled or self._auto_descend_max_ms <= 0:
+            return
+        if self._state not in (STATE_HIDING_MAIN, STATE_HIDING_KNOCK):
+            return
+        delay = self._random_int(self._auto_descend_min_ms, self._auto_descend_max_ms)
+        self._auto_descend_timer.start(max(0, int(delay)))
+
+    def _begin_descend(self, token: int) -> bool:
+        if token != self._session_token or self._side not in ("left", "right"):
+            return False
+        climb_action = self._climb_action_for(self._side)
+        if not climb_action or not self._host.is_action_available(climb_action):
+            return False
+        rect = self._host.window_rect()
+        screen_rect, available_rect = self._host.screen_bounds()
+        bottom_y = self._bottom_y(rect, available_rect)
+        if bottom_y - rect.top() < _DESCEND_MIN_DISTANCE_PX:
+            return False
+
+        self._clear_descend()
+        self._state = STATE_DESCENDING
+        self._descend_y = float(rect.top())
+        self._host.set_pointer_override(
+            self.PLUGIN_NAME,
+            on_click=None,
+            on_drag_start=self._on_hide_drag_start,
+            drag_threshold_px=self._drag_exit_distance_px,
+        )
+        climb_x = self._edge_x(self._side, rect, screen_rect, self._climb_ratio_for(self._side))
+        if climb_x != rect.left():
+            self._host.move_window(climb_x, rect.top())
+
+        if not self._host.play_phased(
+            self.PLUGIN_NAME,
+            climb_action,
+            loop_forever=True,
+            on_loop_entered=lambda: self._start_descend_motion(token),
+        ):
+            self._clear_descend()
+            self._state = STATE_HIDING_MAIN
+            self._host.set_pointer_override(
+                self.PLUGIN_NAME,
+                on_click=self._on_hide_click,
+                on_drag_start=self._on_hide_drag_start,
+                drag_threshold_px=self._drag_exit_distance_px,
+            )
+            return False
+        return True
+
+    def _start_descend_motion(self, token: int) -> None:
+        if token != self._session_token or self._state != STATE_DESCENDING:
+            return
+        if self._descend_y is None:
+            self._descend_y = float(self._host.window_rect().top())
+        if not self._descend_move_timer.isActive():
+            self._descend_move_timer.start()
+
+    def _on_descend_tick(self) -> None:
+        if self._state != STATE_DESCENDING or self._side not in ("left", "right"):
+            self._descend_move_timer.stop()
+            return
+        rect = self._host.window_rect()
+        screen_rect, available_rect = self._host.screen_bounds()
+        climb_x = self._edge_x(self._side, rect, screen_rect, self._climb_ratio_for(self._side))
+        bottom_y = self._bottom_y(rect, available_rect)
+        current_y = self._descend_y if self._descend_y is not None else float(rect.top())
+        next_y = current_y + self._descend_speed_px_per_sec * (_DESCEND_TICK_MS / 1000.0)
+        if next_y >= bottom_y:
+            self._descend_move_timer.stop()
+            self._descend_y = float(bottom_y)
+            self._host.move_window(climb_x, bottom_y)
+            self._exit_hide(reason="descend_to_bottom", immediate=False, resume_mode=True)
+            return
+        self._descend_y = next_y
+        target_y = round(next_y)
+        if (rect.x(), rect.y()) != (climb_x, target_y):
+            self._host.move_window(climb_x, target_y)
 
     def _exit_hide(self, reason: str, *, immediate: bool = False, resume_mode: bool = True) -> None:
         if self._state == STATE_IDLE:
             return
         if not immediate:
+            if reason == "descend_to_bottom" and self._state == STATE_HIDING_MAIN:
+                if self._begin_descend(self._session_token):
+                    return
             if self._state == STATE_EXITING:
                 return
+            self._clear_descend()
             self._state = STATE_EXITING
             # 收尾播 end 期间保留拖出即刻退出的接管能力，仅屏蔽轻点 knock
             self._host.set_pointer_override(
@@ -235,14 +402,21 @@ class SideHidePlugin:
         self._complete_exit(reason, resume_mode=resume_mode, stop_playback=False)
 
     def _complete_exit(self, reason: str, *, resume_mode: bool, stop_playback: bool) -> None:
+        self._clear_descend()
         self._state = STATE_IDLE
         self._side = None
         self._host.clear_pointer_override(self.PLUGIN_NAME)
         if stop_playback:
             self._host.stop_playback(self.PLUGIN_NAME)
         if reason in _CLAMP_EXIT_REASONS:
-            self._clamp_window_into_screen_x()
+            self._clamp_window_into_screen(clamp_y=True)
         self._host.end_exclusive(self.PLUGIN_NAME, resume_mode=resume_mode)
+
+    def _clear_descend(self) -> None:
+        self._auto_descend_timer.stop()
+        self._descend_move_timer.stop()
+        self._pending_descend = False
+        self._descend_y = None
 
     def _clear_drag_out_tracking(self) -> None:
         self._drag_out_origin_side = None
@@ -262,33 +436,55 @@ class SideHidePlugin:
             return "left" if left_dist <= right_dist else "right"
         return "left" if near_left else ("right" if near_right else None)
 
-    def _compute_snap_position(self, side: str, rect, screen_rect, available_rect) -> tuple[int, int]:
+    def _edge_x(self, side: str, rect, screen_rect, ratio: float) -> int:
+        offset_px = round(rect.width() * ratio)
         if side == "left":
-            snap_x = screen_rect.left() + round(rect.width() * self._snap_offset_left_ratio)
-        else:
-            snap_x = (
-                screen_rect.x()
-                + screen_rect.width()
-                - rect.width()
-                + round(rect.width() * self._snap_offset_right_ratio)
-            )
+            return screen_rect.left() + offset_px
+        return screen_rect.x() + screen_rect.width() - rect.width() + offset_px
+
+    def _bottom_y(self, rect, available_rect) -> int:
+        return max(available_rect.top(), available_rect.y() + available_rect.height() - rect.height())
+
+    def _compute_snap_position(self, side: str, rect, screen_rect, available_rect) -> tuple[int, int]:
+        ratio = self._snap_offset_left_ratio if side == "left" else self._snap_offset_right_ratio
+        snap_x = self._edge_x(side, rect, screen_rect, ratio)
         min_y = available_rect.top()
-        max_y = max(min_y, available_rect.y() + available_rect.height() - rect.height())
+        max_y = self._bottom_y(rect, available_rect)
         return snap_x, max(min_y, min(rect.top(), max_y))
 
-    def _clamp_window_into_screen_x(self, rect=None, screen_rect=None) -> None:
+    def _clamp_window_into_screen(
+        self,
+        rect=None,
+        screen_rect=None,
+        available_rect=None,
+        *,
+        clamp_y: bool = False,
+    ) -> None:
         if rect is None:
             rect = self._host.window_rect()
-        if screen_rect is None:
-            screen_rect, _ = self._host.screen_bounds()
+        if screen_rect is None or (clamp_y and available_rect is None):
+            s_rect, a_rect = self._host.screen_bounds()
+            screen_rect = screen_rect or s_rect
+            available_rect = available_rect or a_rect
         min_x = screen_rect.left()
         max_x = max(min_x, screen_rect.x() + screen_rect.width() - rect.width())
         clamped_x = max(min_x, min(rect.left(), max_x))
-        if clamped_x != rect.left():
-            self._host.move_window(clamped_x, rect.top())
+        clamped_y = rect.top()
+        if clamp_y:
+            min_y = available_rect.top()
+            max_y = self._bottom_y(rect, available_rect)
+            clamped_y = max(min_y, min(rect.top(), max_y))
+        if (clamped_x, clamped_y) != (rect.left(), rect.top()):
+            self._host.move_window(clamped_x, clamped_y)
+
+    def _climb_ratio_for(self, side: str) -> float:
+        return self._climb_offset_left_ratio if side == "left" else self._climb_offset_right_ratio
 
     def _action_for(self, side: str | None, kind: str) -> str | None:
         return f"side_hide_{side}_{kind}" if side in ("left", "right") else None
+
+    def _climb_action_for(self, side: str | None) -> str | None:
+        return f"climb_{side}" if side in ("left", "right") else None
 
 
 def _load_settings() -> dict[str, Any]:
@@ -296,6 +492,7 @@ def _load_settings() -> dict[str, Any]:
 
 
 __all__ = [
+    "STATE_DESCENDING",
     "STATE_EXITING",
     "STATE_HIDING_KNOCK",
     "STATE_HIDING_MAIN",

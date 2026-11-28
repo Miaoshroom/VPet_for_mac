@@ -47,7 +47,7 @@ config/plugin_config/
 | `eat_files.json` | 吃文件 | 吃文件动画、废纸篓路径 |
 | `music_dance.json` | 随音乐跳舞 | 音量阈值、舞蹈动作、单次动画插入概率 |
 | `tomato_clock.json` | 番茄钟 | 工作/休息时长、计时器位置、动作分组 |
-| `side_hide.json` | 贴墙藏起 | 贴边触发距离、左右吸附偏移比例、拖出阈值、轻点敲敲开关 |
+| `side_hide.json` | 贴墙藏起 | 贴边触发距离、贴墙/爬墙偏移比例、拖出阈值、轻点敲敲与自动爬下参数 |
 
 ## show_sticker：自动发表情
 
@@ -166,11 +166,18 @@ config/plugin_config/side_hide.json
 | `edge_trigger_px` | 手动拖到屏幕左/右边缘多少像素内松手触发吸附贴墙 |
 | `snap_offset_left_ratio` | 吸附左边缘时按窗口宽度的水平偏移比例（默认 `-0.438`，随缩放自适应） |
 | `snap_offset_right_ratio` | 吸附右边缘时按窗口宽度的水平偏移比例（默认 `0.439`，随缩放自适应） |
+| `climb_offset_left_ratio` | 沿左墙下滑时按窗口宽度的水平偏移比例（默认 `-0.28`） |
+| `climb_offset_right_ratio` | 沿右墙下滑时按窗口宽度的水平偏移比例（默认 `0.28`） |
 | `drag_exit_distance_px` | 贴墙态下按住任意可见区域拖动超过该像素后退出贴墙并无缝衔接正常拖拽 |
 | `enable_knock_on_click` | 贴墙态下轻点桌宠是否播放敲敲（`knock`）动作 |
+| `auto_descend_enabled` | 贴墙久待后是否自动沿墙爬到底部并恢复默认待机 |
+| `auto_descend_min_ms` | 自动沿墙爬下的最短等待毫秒数（默认 `1800000`） |
+| `auto_descend_max_ms` | 自动沿墙爬下的最长等待毫秒数（默认 `3600000`） |
+| `descend_speed_px_per_sec` | 沿墙爬下的垂直速度（像素/秒，默认 `110`） |
 
 行为说明：
 - 手动拖动桌宠到屏幕左/右边缘松手即可吸附贴墙（动作 ID 固定按 `side_hide_{left|right}_{main|knock}` 解析）并进入**安静模式**：自动停止随机移动、自动待机切换、随机 single 插播、随机发表情与音乐跳舞，并阻断自动照顾及 AI 视觉动作。
+- 贴墙久待到达随机空闲时间后会切到 `climb_{left|right}` 沿墙爬到底部，播完收尾后回到屏内并恢复默认待机。
 - 贴墙期间轻点可触发一次敲敲（`knock`），按住拖动超过 `drag_exit_distance_px` 会立刻解除贴墙并无缝进入常规提起拖拽；点击状态栏「回到预设位置」或切换为无素材状态（如 `ill`）也会自动退出。
 
 ## 插件开发约定
@@ -266,7 +273,7 @@ class MyPlugin:
 | **独占控制权** | `can_start_exclusive()` | 检查当前是否无养成活动、照顾动画或不可打断 `single` 动画运行 |
 | | `try_begin_exclusive(owner, priority, *, on_preempted=None, quiet=False)` | 申请控制权；成功后自动停 `mode_autoswitch` 并打断 `auto_move` |
 | | `end_exclusive(owner, *, resume_mode=True)` | 释放控制权、停播并解除 `visual_override`；`shutdown()` 传 `resume_mode=False` |
-| **托管式动画** | `play_phased(owner, action_id, *, loop_forever=True, loop_count=1, on_finished=None)` | 经宿主唯一通道播放分段动画并自动维护 `visual_override` |
+| **托管式动画** | `play_phased(owner, action_id, *, loop_forever=True, loop_count=1, on_finished=None, on_loop_entered=None)` | 经宿主唯一通道播放分段动画并自动维护 `visual_override`；`on_loop_entered` 在 `start` 首次进入 `loop` 时触发一次 |
 | | `finish_phased(owner, *, on_finished=None)` | 触发当前分段动画进入 `end` 收尾阶段 |
 | | `refresh_phased_state(owner)` | 表现状态变化后将当前循环切到新状态变体 |
 | | `stop_playback(owner)` | 立即停播当前托管动画（不释放独占锁） |

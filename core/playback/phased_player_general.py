@@ -14,6 +14,7 @@ class PhasedSequencePlayer(QObject):
     """按 start -> loop -> end 播放分段 Mode"""
 
     frame_changed = pyqtSignal(object)
+    loop_entered = pyqtSignal()
     finished = pyqtSignal()
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -161,6 +162,7 @@ class PhasedSequencePlayer(QObject):
         if self._phase == "start":
             self._phase = "loop"
             self._player.play(self._mode.loop, loop=False)
+            self.loop_entered.emit()
             return
         if self._phase == "loop":
             if self._loop_forever:

@@ -3,6 +3,12 @@
   "edge_trigger_px": 24,
   "snap_offset_left_ratio": -0.438,
   "snap_offset_right_ratio": 0.439,
+  "climb_offset_left_ratio": -0.28,
+  "climb_offset_right_ratio": 0.28,
   "drag_exit_distance_px": 32,
-  "enable_knock_on_click": true
+  "enable_knock_on_click": true,
+  "auto_descend_enabled": true,
+  "auto_descend_min_ms": 1800000,
+  "auto_descend_max_ms": 3600000,
+  "descend_speed_px_per_sec": 110
 }
