@@ -13,6 +13,7 @@ from core.app_paths import config_path
 from core.plugin_host.runtime import PRIORITY_QUIET_MODE
 
 STATE_IDLE = "idle"
+STATE_ENTERING = "entering"
 STATE_HIDING_MAIN = "hiding_main"
 STATE_HIDING_KNOCK = "hiding_knock"
 STATE_DESCENDING = "descending"
@@ -137,7 +138,7 @@ class SideHidePlugin:
             return False
 
         rect = self._host.window_rect()
-        screen_rect, available_rect = self._host.screen_bounds()
+        screen_rect, _ = self._host.screen_bounds()
         side = self._detect_edge_side(rect, screen_rect)
 
         if origin_side is not None and not cleared_edge and side == origin_side:
@@ -160,21 +161,47 @@ class SideHidePlugin:
         ):
             return False
 
-        self._host.cancel_active_user_interaction()
-        snap_x, snap_y = self._compute_snap_position(side, rect, screen_rect, available_rect)
+        self._session_token += 1
+        token = self._session_token
+        self._side = side
+        self._state = STATE_ENTERING
+        self._clear_descend()
+        # 摔落动画期间先接管指针屏蔽额外点击/拖入，等播完再吸附进贴墙
+        self._host.set_pointer_override(
+            self.PLUGIN_NAME,
+            on_click=None,
+            on_drag_start=None,
+        )
+        if not self._host.finish_active_user_interaction(
+            self.PLUGIN_NAME,
+            lambda: self._enter_hide_main(token),
+        ):
+            return self._enter_hide_main(token)
+        return True
+
+    def _enter_hide_main(self, token: int) -> bool:
+        if token != self._session_token or self._state != STATE_ENTERING:
+            return False
+        if self._side not in ("left", "right"):
+            self._exit_hide(reason="state_unavailable", immediate=True, resume_mode=True)
+            return False
+        main_action = self._action_for(self._side, "main")
+        if not main_action or not self._host.is_action_available(main_action):
+            self._exit_hide(reason="state_unavailable", immediate=True, resume_mode=True)
+            return False
+
+        rect = self._host.window_rect()
+        screen_rect, available_rect = self._host.screen_bounds()
+        snap_x, snap_y = self._compute_snap_position(self._side, rect, screen_rect, available_rect)
         self._host.move_window(snap_x, snap_y)
 
-        self._session_token += 1
-        self._side = side
         self._state = STATE_HIDING_MAIN
-        self._clear_descend()
         self._host.set_pointer_override(
             self.PLUGIN_NAME,
             on_click=self._on_hide_click,
             on_drag_start=self._on_hide_drag_start,
             drag_threshold_px=self._drag_exit_distance_px,
         )
-
         if not self._host.play_phased(self.PLUGIN_NAME, main_action, loop_forever=True):
             self._exit_hide(reason="play_failed", immediate=True, resume_mode=True)
             return False
@@ -217,7 +244,7 @@ class SideHidePlugin:
             self._exit_hide(reason="state_unavailable", immediate=True, resume_mode=True)
             return
         self._state = STATE_HIDING_MAIN
-        if not self._host.play_phased(self.PLUGIN_NAME, main_action, loop_forever=True):
+        if not self._host.play_phased(self.PLUGIN_NAME, main_action, loop_forever=True, skip_start=True):
             self._exit_hide(reason="play_failed", immediate=True, resume_mode=True)
 
     def _on_hide_drag_start(self) -> None:
@@ -493,6 +520,7 @@ def _load_settings() -> dict[str, Any]:
 
 __all__ = [
     "STATE_DESCENDING",
+    "STATE_ENTERING",
     "STATE_EXITING",
     "STATE_HIDING_KNOCK",
     "STATE_HIDING_MAIN",

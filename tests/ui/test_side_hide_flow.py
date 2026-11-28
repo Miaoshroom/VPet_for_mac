@@ -32,6 +32,7 @@ from plugins.music_dance import MusicDancePlugin
 from plugins.show_sticker import ShowStickerPlugin
 from plugins.side_hide import (
     STATE_DESCENDING,
+    STATE_ENTERING,
     STATE_EXITING,
     STATE_HIDING_KNOCK,
     STATE_HIDING_MAIN,
@@ -216,22 +217,40 @@ class SideHideFlowTest(unittest.TestCase):
         self.app.processEvents()
         return start_global
 
-    def _drag_pet_to(self, win: PetWindow, target_pos: QPoint) -> None:
+    def _drag_pet_to(self, win: PetWindow, target_pos: QPoint, *, wait_enter: bool = True) -> None:
         self._drag_seq(win, QPoint(100, 72), [target_pos - win.pos()])
+        if wait_enter:
+            self.assertTrue(_wait_until(self.app, lambda: not win._director.is_interaction_active()))
 
-    def test_drag_to_left_and_right_edges_snaps_without_raise_end(self) -> None:
+    def test_drag_to_left_and_right_edges_waits_for_raise_end_then_snaps(self) -> None:
         env = self._build_env()
         win, director, runtime, side_hide = env["win"], env["director"], env["runtime"], env["side_hide"]
 
-        self._drag_pet_to(win, QPoint(8, 280))
-        self.assertEqual((side_hide.state(), side_hide.side(), win.pos()), (STATE_HIDING_MAIN, "left", QPoint(-88, 280)))
+        # 拖住进入 loop 后再松手：先播完 raise.end（保持松手位置不提前出屏），再吸附进贴墙
+        start_g = self._drag_seq(win, QPoint(100, 72), [QPoint(8, 280) - win.pos()], release=False)
+        self.assertTrue(_wait_until(self.app, lambda: director.debug_snapshot().phase == "loop"))
+        end_g = start_g + (QPoint(8, 280) - QPoint(500, 300))
+        win.mouseReleaseEvent(self._mouse(QEvent.Type.MouseButtonRelease, QPoint(100, 72), end_g, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton))
+        self.app.processEvents()
+        self.assertEqual((side_hide.state(), side_hide.side(), win.pos()), (STATE_ENTERING, "left", QPoint(8, 280)))
+        self.assertTrue(director.is_interaction_finishing())
+        self.assertFalse(director.is_visual_override_active())
+        self.assertTrue(runtime.quiet_active())
+        self.assertTrue(_wait_until(self.app, lambda: side_hide.state() == STATE_HIDING_MAIN))
+        self.assertEqual(win.pos(), QPoint(-88, 280))
         self.assertFalse(director.is_interaction_active())
         self.assertTrue(director.is_visual_override_active())
-        self.assertTrue(runtime.quiet_active())
 
-        # set_enabled(False) 退出并将屏外坐标 clamp 回屏幕内；shutdown() 退出时不移动窗口
+        # set_enabled(False) 退出并将屏外坐标 clamp 回屏幕内；摔落期间中途禁用也会干净取消
         side_hide.set_enabled(False)
         self.assertEqual((side_hide.state(), win.x()), (STATE_IDLE, 0))
+        side_hide.set_enabled(True)
+        win.move(500, 300)
+        self._drag_pet_to(win, QPoint(8, 280), wait_enter=False)
+        self.assertEqual(side_hide.state(), STATE_ENTERING)
+        side_hide.set_enabled(False)
+        self.assertEqual((side_hide.state(), director.is_interaction_active(), runtime.action_active()), (STATE_IDLE, False, False))
+
         side_hide.set_enabled(True)
         win.move(500, 300)
         self._drag_pet_to(win, QPoint(1225, 320))
@@ -368,6 +387,32 @@ class SideHideFlowTest(unittest.TestCase):
         self.assertTrue(mode_autoswitch.isActive())
         self.assertFalse(runtime.action_active())
 
+    def test_knock_returns_to_main_loop_without_replaying_start(self) -> None:
+        env = self._build_env(side_hide_settings={"auto_descend_enabled": False})
+        win, director, host, side_hide = env["win"], env["director"], env["host"], env["side_hide"]
+        self._drag_pet_to(win, QPoint(5, 300))
+        self.assertTrue(_wait_until(self.app, lambda: host._phased_player._phase == "loop"))
+
+        played: list[tuple[str | None, str | None]] = []
+        orig_play = host._phased_player._player.play
+
+        def record_play(clip, *, loop: bool) -> None:
+            played.append((clip.action_id, clip.phase))
+            orig_play(clip, loop=loop)
+
+        with patch.object(host._phased_player._player, "play", side_effect=record_play):
+            self._drag_seq(win, QPoint(30, 30), [QPoint(5, 0)])
+            self.assertEqual(side_hide.state(), STATE_HIDING_KNOCK)
+            self.assertTrue(_wait_until(self.app, lambda: side_hide.state() == STATE_HIDING_MAIN))
+            self.assertEqual(host._phased_player._phase, "loop")
+            self.assertNotIn(("side_hide_left_main", "start"), played)
+            self.assertIn(("side_hide_left_main", "loop"), played)
+
+            director.set_pet_state("ill")
+            self.assertEqual(side_hide.state(), STATE_EXITING)
+            self.assertTrue(_wait_until(self.app, lambda: side_hide.state() == STATE_IDLE))
+            self.assertIn(("side_hide_left_main", "end"), played)
+
     def test_short_drag_out_no_resnap_and_drag_out_back_resnaps(self) -> None:
         env = self._build_env()
         win, runtime, side_hide = env["win"], env["runtime"], env["side_hide"]
@@ -385,11 +430,12 @@ class SideHideFlowTest(unittest.TestCase):
         self._drag_seq(win, press_local, [QPoint(96, 0)])
         self.assertEqual((side_hide.state(), win.pos()), (STATE_IDLE, QPoint(8, 300)))
 
-        # 先离开触发区（x=82>24）再折返（x=12）松手 -> 重新吸附
+        # 先离开触发区（x=82>24）再折返（x=12）松手 -> 播完 raise.end 后重新吸附
         env["director"].stop_active_interaction(resume=True)
         win.move(500, 300)
         self._drag_pet_to(win, QPoint(5, 300))
         self._drag_seq(win, press_local, [QPoint(170, 0), QPoint(100, 0)])
+        self.assertTrue(_wait_until(self.app, lambda: side_hide.state() == STATE_HIDING_MAIN))
         self.assertEqual((side_hide.state(), win.pos()), (STATE_HIDING_MAIN, QPoint(-88, 300)))
 
     def test_raising_decay_ill_exit_resize_resnap_and_discovery(self) -> None:

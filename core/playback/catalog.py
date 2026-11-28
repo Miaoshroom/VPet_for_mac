@@ -54,11 +54,14 @@ class AnimationCatalog:
         self,
         clips: CatalogClips,
         action_specs: dict[str, ActionSpec] | None = None,
+        *,
+        loop_variant_weights: dict[str, dict[str, dict[str, float]]] | None = None,
     ) -> None:
         if not clips:
             raise ValueError("AnimationCatalog 至少需要一个动作")
         self._clips = clips
         self._action_specs = action_specs or {}
+        self._loop_variant_weights = loop_variant_weights or {}
 
     def action_ids(self, action_type: ActionType | None = None) -> tuple[str, ...]:
         if action_type is None:
@@ -170,7 +173,13 @@ class AnimationCatalog:
             raise KeyError(f"single 动作不能构造 Mode: {action_id}")
         state_name, state_data = self._state_data(action_id, pet_state)
         if mode_type == "loop":
-            variant = self._pick_variant(state_data, "loop", loop_variant)
+            variant = self._pick_variant(
+                state_data,
+                "loop",
+                loop_variant,
+                action_id=action_id,
+                pet_state=pet_state,
+            )
             loop = self._clip_for_variant(
                 state_data,
                 "loop",
@@ -186,7 +195,13 @@ class AnimationCatalog:
             )
         if mode_type != "phased":
             raise KeyError(f"未知动作类型: {mode_type}")
-        loop_selected = self._pick_variant(state_data, "loop", loop_variant)
+        loop_selected = self._pick_variant(
+            state_data,
+            "loop",
+            loop_variant,
+            action_id=action_id,
+            pet_state=pet_state,
+        )
         start_selected = self._pick_variant(state_data, "start", None)
         end_selected = self._pick_variant(state_data, "end", None)
         return Mode(
@@ -316,6 +331,9 @@ class AnimationCatalog:
         state_data: PhaseClips,
         phase: str,
         requested: str | None,
+        *,
+        action_id: str | None = None,
+        pet_state: str | None = None,
     ) -> str:
         variants = self._playable_variants(state_data, phase)
         if not variants:
@@ -324,6 +342,18 @@ class AnimationCatalog:
             if requested not in variants:
                 raise KeyError(f"阶段 {phase} 不存在变体 {requested}")
             return requested
+        if phase == "loop" and action_id is not None and pet_state is not None:
+            action_weights = self._loop_variant_weights.get(action_id)
+            if action_weights:
+                state_weights = (
+                    action_weights[pet_state]
+                    if pet_state in action_weights
+                    else action_weights.get("any")
+                )
+                if state_weights:
+                    weights = [max(0.0, float(state_weights.get(v, 1.0))) for v in variants]
+                    if sum(weights) > 0:
+                        return random.choices(variants, weights=weights, k=1)[0]
         return random.choice(variants)
 
     def _phased_available(self, state_data: PhaseClips) -> bool:

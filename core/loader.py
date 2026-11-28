@@ -57,7 +57,11 @@ def load_action_config(pet_state: str = DEFAULT_PET_STATE) -> LoadedActions:
     settings = json.loads(config_path("action_settings.json").read_text(encoding="utf-8"))
     action_specs = _load_action_specs()
     action_spec_map = {spec.id: spec for spec in action_specs}
-    catalog = load_animation_catalog(action_specs=action_specs)
+    loop_variant_weights = _parse_loop_variant_weights(settings.get("loop_variant_weights"))
+    catalog = load_animation_catalog(
+        action_specs=action_specs,
+        loop_variant_weights=loop_variant_weights,
+    )
     modes = catalog.build_modes(action_specs, pet_state)
     mode_titles = {
         spec.id: spec.title
@@ -140,11 +144,16 @@ def load_animation_catalog(
     animations_root: Path | None = None,
     *,
     action_specs: tuple[ActionSpec, ...] = (),
+    loop_variant_weights: dict[str, dict[str, dict[str, float]]] | None = None,
 ) -> AnimationCatalog:
     root = animations_root or assets_dir() / "animations"
     clips = _scan_animation_root(root)
     spec_map = {spec.id: spec for spec in action_specs}
-    catalog = AnimationCatalog(clips, spec_map)
+    catalog = AnimationCatalog(
+        clips,
+        spec_map,
+        loop_variant_weights=loop_variant_weights,
+    )
     for spec in action_specs:
         if not catalog.has_action(spec.id):
             raise RuntimeError(f"modes.json 引用了不存在的动作: {spec.id}")
@@ -302,3 +311,28 @@ def _require_action_type(
 def _require_loop_range(min_value: int, max_value: int, field: str) -> None:
     if min_value < 1 or max_value < min_value:
         raise RuntimeError(f"{field} 次数范围不合法: {min_value}..{max_value}")
+
+
+def _parse_loop_variant_weights(raw: object) -> dict[str, dict[str, dict[str, float]]]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise RuntimeError("loop_variant_weights 必须是对象")
+    parsed: dict[str, dict[str, dict[str, float]]] = {}
+    for action_id, states in raw.items():
+        if not isinstance(states, dict):
+            raise RuntimeError(f"loop_variant_weights.{action_id} 必须是对象")
+        action_map: dict[str, dict[str, float]] = {}
+        for state, variants in states.items():
+            if state not in MATERIAL_STATES or not isinstance(variants, dict):
+                raise RuntimeError(f"loop_variant_weights.{action_id}.{state} 配置不合法")
+            variant_map: dict[str, float] = {}
+            for variant, weight in variants.items():
+                if isinstance(weight, bool) or not isinstance(weight, (int, float)) or weight < 0:
+                    raise RuntimeError(
+                        f"loop_variant_weights.{action_id}.{state}.{variant} 权重必须是非负数"
+                    )
+                variant_map[str(variant)] = float(weight)
+            action_map[str(state)] = variant_map
+        parsed[str(action_id)] = action_map
+    return parsed

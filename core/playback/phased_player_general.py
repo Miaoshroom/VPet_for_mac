@@ -43,13 +43,13 @@ class PhasedSequencePlayer(QObject):
         on_finished: Callable[[], None] | None = None,
         *,
         mode_factory: Callable[[], Mode] | None = None,
+        skip_start: bool = False,
     ) -> bool:
-        if not self._start(mode, on_finished, mode_factory):
+        if not self._start(mode, on_finished, mode_factory, skip_start=skip_start):
             return False
         self._loop_left = max(1, int(loop_count))
         self._loop_forever = False
-        assert mode.start is not None
-        self._player.play(mode.start, loop=False)
+        self._play_current_phase()
         return True
 
     def play_forever(
@@ -58,13 +58,13 @@ class PhasedSequencePlayer(QObject):
         on_finished: Callable[[], None] | None = None,
         *,
         mode_factory: Callable[[], Mode] | None = None,
+        skip_start: bool = False,
     ) -> bool:
-        if not self._start(mode, on_finished, mode_factory):
+        if not self._start(mode, on_finished, mode_factory, skip_start=skip_start):
             return False
         self._loop_left = 0
         self._loop_forever = True
-        assert mode.start is not None
-        self._player.play(mode.start, loop=False)
+        self._play_current_phase()
         return True
 
     def switch_to_loop(
@@ -126,11 +126,13 @@ class PhasedSequencePlayer(QObject):
         mode: Mode,
         on_finished: Callable[[], None] | None,
         mode_factory: Callable[[], Mode] | None,
+        *,
+        skip_start: bool = False,
     ) -> bool:
         if self.is_active() or not mode.is_phased or mode.start is None or mode.end is None:
             return False
         self._mode = mode
-        self._phase = "start"
+        self._phase = "loop" if skip_start else "start"
         self._paused = False
         self._on_finished = on_finished
         self._mode_factory = mode_factory

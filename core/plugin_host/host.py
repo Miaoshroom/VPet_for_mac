@@ -70,9 +70,13 @@ class PluginHost(QObject):
         self._fallback_mode: str = default_mode
         self._drag_finished_hooks: list[Callable[[], bool]] = []
         self._pointer_override: PointerOverride | None = None
+        self._pending_interaction_owner: str | None = None
+        self._pending_interaction_on_finished: Callable[[], None] | None = None
 
         if hasattr(self._director, "pet_state_changed"):
             self._director.pet_state_changed.connect(self.pet_state_changed.emit)
+        if hasattr(self._director, "interaction_finished"):
+            self._director.interaction_finished.connect(self._on_director_interaction_finished)
 
     def can_start_exclusive(self) -> bool:
         automated_active = getattr(self._window, "automated_action_active", None)
@@ -158,6 +162,7 @@ class PluginHost(QObject):
         *,
         loop_forever: bool = True,
         loop_count: int = 1,
+        skip_start: bool = False,
         on_finished: Callable[[], None] | None = None,
         on_loop_entered: Callable[[], None] | None = None,
     ) -> bool:
@@ -176,7 +181,9 @@ class PluginHost(QObject):
         self._playback_owner = owner
         self._playback_action_id = action_id
         self._playback_on_finished = on_finished
-        self._playback_on_loop_entered = (token, on_loop_entered) if on_loop_entered is not None else None
+        self._playback_on_loop_entered = (
+            (token, on_loop_entered) if on_loop_entered is not None and not skip_start else None
+        )
 
         def _handle_finished() -> None:
             if token != self._playback_token:
@@ -188,10 +195,16 @@ class PluginHost(QObject):
 
         factory = self._mode_factory(action_id)
         if loop_forever:
-            started = self._phased_player.play_forever(mode, _handle_finished, mode_factory=factory)
+            started = self._phased_player.play_forever(
+                mode, _handle_finished, mode_factory=factory, skip_start=skip_start
+            )
         else:
             started = self._phased_player.play(
-                mode, loop_count=loop_count, on_finished=_handle_finished, mode_factory=factory
+                mode,
+                loop_count=loop_count,
+                on_finished=_handle_finished,
+                mode_factory=factory,
+                skip_start=skip_start,
             )
 
         if not started:
@@ -260,6 +273,25 @@ class PluginHost(QObject):
     def cancel_active_user_interaction(self) -> None:
         self._director.stop_active_interaction(resume=False)
 
+    def finish_active_user_interaction(
+        self,
+        owner: str,
+        on_finished: Callable[[], None],
+    ) -> bool:
+        if self._plugin_runtime.action_owner() != owner:
+            return False
+        is_active = getattr(self._director, "is_interaction_active", None)
+        if (
+            not callable(is_active)
+            or not is_active()
+            or not hasattr(self._director, "interaction_finished")
+        ):
+            return False
+        self._pending_interaction_owner = owner
+        self._pending_interaction_on_finished = on_finished
+        self._director.end_interaction()
+        return True
+
     def register_drag_finished_hook(self, callback: Callable[[], bool]) -> None:
         if callback not in self._drag_finished_hooks:
             self._drag_finished_hooks.append(callback)
@@ -323,7 +355,19 @@ class PluginHost(QObject):
         if entry is not None and entry[0] == self._playback_token:
             entry[1]()
 
+    def _on_director_interaction_finished(self) -> None:
+        owner = self._pending_interaction_owner
+        callback = self._pending_interaction_on_finished
+        self._pending_interaction_owner = None
+        self._pending_interaction_on_finished = None
+        if owner is not None and self._plugin_runtime.action_owner() == owner and callback is not None:
+            callback()
+
     def _cleanup_owner_resources(self, owner: str) -> None:
+        if self._pending_interaction_owner == owner:
+            self._pending_interaction_owner = None
+            self._pending_interaction_on_finished = None
+            self.cancel_active_user_interaction()
         self.clear_pointer_override(owner)
         if self._playback_owner == owner:
             self.stop_playback(owner)
