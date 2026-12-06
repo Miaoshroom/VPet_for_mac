@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
+import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 APP_NAME = "VPet_for_mac"
@@ -74,6 +78,7 @@ def config_path(name: str) -> Path:
     if not user_path.exists():
         if not bundled.exists():
             raise FileNotFoundError(f"缺少默认配置文件: {bundled}")
+        user_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(bundled, user_path)
     return user_path
 
@@ -102,13 +107,46 @@ def _load_app_settings() -> dict[str, object]:
     return payload
 
 
-def helper_binary_path() -> Path:
-    return resource_root() / "helpers" / "audio_level_helper_bin"
+def pet_runtime_lock_path() -> Path:
+    digest = hashlib.sha1(str(resource_root().resolve()).encode("utf-8")).hexdigest()[:12]
+    return Path(tempfile.gettempdir()) / f"vpet-for-mac-{digest}.lock"
 
 
-def helper_python_path() -> Path:
-    return resource_root() / "helpers" / "audio_level_helper.py"
+def acquire_pet_runtime_lock(lock_path: Path | None = None) -> int | None:
+    path = lock_path or pet_runtime_lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # O_CLOEXEC 防止 QProcess.startDetached 拉起的编辑器继承锁 fd
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    except BaseException:
+        os.close(fd)
+        raise
 
 
-def helper_swift_path() -> Path:
-    return resource_root() / "helpers" / "audio_level_helper.swift"
+def release_pet_runtime_lock(fd: int | None) -> None:
+    if fd is None:
+        return
+    try:
+        os.close(fd)  # 关闭 fd 时内核自动释放 flock
+    except OSError:
+        pass
+
+
+def is_pet_running(lock_path: Path | None = None) -> bool:
+    path = lock_path or pet_runtime_lock_path()
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)

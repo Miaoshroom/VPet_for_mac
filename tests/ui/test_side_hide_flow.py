@@ -28,7 +28,7 @@ from core.plugin_host import PluginHost, PluginRuntime
 from core.single_autoswitch import SingleAutoSwitch
 from core.single_player import SinglePlayer
 from editor.tabs.plugins import _discover_plugins
-from plugins.music_dance import MusicDancePlugin
+from plugins.music_dance import AudioSample, MusicDancePlugin
 from plugins.show_sticker import ShowStickerPlugin
 from plugins.side_hide import (
     STATE_DESCENDING,
@@ -303,20 +303,22 @@ class SideHideFlowTest(unittest.TestCase):
             "mode_autoswitch": env["mode_autoswitch"], "plugin_runtime": runtime,
             "single_player": env["single_player"], "auto_move": env["auto_move"],
         }
-        dance = MusicDancePlugin(ctx)
+        dance = MusicDancePlugin(env["host"])
         tomato = TomatoClockPlugin(ctx)
         self.addCleanup(dance.shutdown)
         self.addCleanup(tomato.shutdown)
         win.set_plugins([dance, tomato, side_hide])
 
         # 先抢占 music_dance
-        dance._start_dance()
+        dance._start_dance(AudioSample(
+            rms=0.1, bpm=120, beat_seq=1, beat_t_mono_ms=time.monotonic() * 1000,
+        ))
         self.assertEqual(runtime.action_owner(), "music_dance")
         self._drag_pet_to(win, QPoint(5, 300))
         self.assertFalse(dance._dance_active)
-        self.assertFalse(dance._phased_player.is_active())
+        self.assertEqual(env["host"]._playback_owner, "side_hide")
         self.assertEqual(runtime.action_owner(), "side_hide")
-        dance._start_dance()
+        self.assertFalse(dance._start_dance())
         self.assertFalse(dance._dance_active)
 
         # 退出后验证番茄钟：贴墙仅退让动画且计时窗口内移，退出贴墙后 tick 接回

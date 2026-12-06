@@ -16,6 +16,10 @@ _FRAME_FILE_RE = re.compile(r"^.*_(\d+)_(\d+)\.png$")
 LayerFramePaths = tuple[tuple[tuple[str, Path], ...], ...]
 
 
+def clear_frame_cache() -> None:
+    _FRAME_CACHE.clear()
+
+
 def parse_frame_filename(path: Path) -> tuple[int, int]:
     """从新帧文件名中解析帧序号和延时"""
 

@@ -7,13 +7,12 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from core.app_paths import config_path
+from core.app_paths import config_path, resource_root
 
 if TYPE_CHECKING:
     from core.plugin_host.host import PluginHost
 
-ROOT = Path(__file__).resolve().parents[2]
-PLUGINS = ROOT / "plugins"
+PLUGINS = resource_root() / "plugins"
 
 Plugin = Any
 PluginContext = dict[str, Any]
@@ -50,15 +49,23 @@ def _load_plugin_creators() -> list[type]:
     creators = []
     for plugin_name in data.get("plugins", []):
         name = str(plugin_name)
-        module = importlib.import_module(_plugin_module_name(name))
+        entry = _plugin_entry_path(name)
+        if entry is None:
+            continue
+        module_name = f"plugins.{name}.plugin" if entry.parent != PLUGINS else f"plugins.{name}"
+        module = importlib.import_module(module_name)
         creators.append(getattr(module, _plugin_class_name(name)))
     return creators
 
 
-def _plugin_module_name(plugin_name: str) -> str:
-    if (PLUGINS / plugin_name / "plugin.py").is_file():
-        return f"plugins.{plugin_name}.plugin"
-    return f"plugins.{plugin_name}"
+def _plugin_entry_path(plugin_name: str) -> Path | None:
+    pkg_entry = PLUGINS / plugin_name / "plugin.py"
+    if pkg_entry.is_file():
+        return pkg_entry
+    file_entry = PLUGINS / f"{plugin_name}.py"
+    if file_entry.is_file():
+        return file_entry
+    return None
 
 
 def _plugin_class_name(plugin_name: str) -> str:

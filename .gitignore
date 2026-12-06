@@ -28,3 +28,6 @@ config/chat/api_key.json
 
 export/
 *.app
+
+.vpet_editor_backups/
+plugins/music_dance/helpers/**/build/

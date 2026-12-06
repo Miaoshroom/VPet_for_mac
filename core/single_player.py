@@ -18,6 +18,7 @@ class _SingleRun:
     resume_mode: str | None
     on_finished: Callable[[], None] | None
     interruptible: bool
+    external_clock: bool = False
 
 
 class SinglePlayer(QObject):
@@ -51,6 +52,16 @@ class SinglePlayer(QObject):
     def blocks_interaction(self) -> bool:
         return self._current is not None and not self._current.interruptible
 
+    def progress(self) -> tuple[int, int] | None:
+        if self._current is None or not self._player.is_playing():
+            return None
+        return (self._player.elapsed_ms(), self._current.clip.duration_ms)
+
+    def sync_elapsed_ms(self, elapsed_ms: float) -> bool:
+        if self._current is None or not self._current.external_clock:
+            return False
+        return self._player.sync_elapsed_ms(elapsed_ms)
+
     def play(
         self,
         clip: Clip,
@@ -58,11 +69,19 @@ class SinglePlayer(QObject):
         *,
         resume: bool = True,  # 专门给启动和退出动画用的
         interruptible: bool = False,
+        external_clock: bool = False,
     ) -> bool:
         if self._current is not None:
             return False
+        self._player.set_external_clock(bool(external_clock))
         resume_mode = self._director.current_mode_name() if resume else None
-        self._current = _SingleRun(clip, resume_mode, on_finished, interruptible)
+        self._current = _SingleRun(
+            clip,
+            resume_mode,
+            on_finished,
+            interruptible,
+            bool(external_clock),
+        )
         self._begin_visual_override()
         self._director.stop()
         self._player.play(clip, loop=False)
@@ -73,6 +92,7 @@ class SinglePlayer(QObject):
             return False
         self._paused = self._current
         self._current = None
+        self._player.set_external_clock(False)
         self._player.stop()
         self._end_visual_override()
         return True
@@ -84,10 +104,12 @@ class SinglePlayer(QObject):
         self._paused = None
         self._begin_visual_override()
         self._director.stop()
+        self._player.set_external_clock(self._current.external_clock)
         self._player.play(self._current.clip, loop=False)
         return True
 
     def stop(self) -> None:
+        self._player.set_external_clock(False)
         self._player.stop()
         self._current = None
         self._paused = None
@@ -96,6 +118,7 @@ class SinglePlayer(QObject):
     def replay_current_action(self) -> bool:
         if self._current is None:
             return False
+        self._player.set_external_clock(self._current.external_clock)
         self._player.play(self._current.clip, loop=False)
         return True
 
@@ -123,6 +146,8 @@ class SinglePlayer(QObject):
         if current is None:
             return
         self._current = None
+        # 必须在 on_finished 续播前复位，避免覆盖续播外部时钟
+        self._player.set_external_clock(False)
         self._end_visual_override()
         if current.resume_mode is not None:
             resume_mode = self._director.current_mode_name()

@@ -6,7 +6,15 @@ from pathlib import Path
 
 from PyQt6.QtCore import QRect, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (
+    QButtonGroup,
+    QGraphicsDropShadowEffect,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from core.interaction_map import InteractionMap
 from core.playback.director import PlaybackDebugSnapshot
@@ -33,6 +41,20 @@ class PetDisplay(QLabel):
 
     def set_pet_pixmap(self, pixmap: QPixmap) -> None:
         self.setPixmap(pixmap)
+
+    def set_glow(self, color: QColor | None, blur_radius: float = 0.0) -> None:
+        effect = self.graphicsEffect()
+        if color is None or not color.isValid() or color.alpha() <= 0 or blur_radius <= 0.0:
+            if effect is not None:
+                self.setGraphicsEffect(None)
+            return
+        if not isinstance(effect, QGraphicsDropShadowEffect):
+            # shortcut: reuses PetDisplay bounds without window padding, add padded canvas if top clipping is distracting
+            effect = QGraphicsDropShadowEffect(self)
+            effect.setOffset(0.0, 0.0)
+            self.setGraphicsEffect(effect)
+        effect.setColor(color)
+        effect.setBlurRadius(float(blur_radius))
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)

@@ -1,7 +1,22 @@
 {
   "enabled": true,
-  "start_threshold": 0.1,
-  "stop_threshold": 0.05,
+  "start_threshold": 0.03,
+  "stop_threshold": 0.015,
+  "beat_sync": true,
+  "dev_mode": true,
+  "sync_offsets_ms": {
+    "builtin": 0,
+    "wired": -20,
+    "bluetooth": 50
+  },
+  "glow_px": 70,
+  "glow_decay": 2.0,
+  "glow_min_ratio": 0.15,
+  "glow_without_bpm": true,
+  "music_apps": [
+    "com.netease.163music",
+    "dev.egoist.music"
+  ],
   "phased_modes": [
     "dance_music_1",
     "dance_music_2",

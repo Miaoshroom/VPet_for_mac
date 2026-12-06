@@ -7,7 +7,7 @@ from pathlib import Path
 from time import monotonic
 
 from PyQt6.QtCore import QPoint, QRect, QTimer, Qt, pyqtSignal
-from PyQt6.QtGui import QPixmap
+from PyQt6.QtGui import QColor, QPixmap
 from PyQt6.QtWidgets import QApplication, QMainWindow, QVBoxLayout, QWidget
 
 from core.animation import PET_STATES, PlaybackDebugSnapshot, PetAnimationDirector
@@ -428,6 +428,9 @@ class PetWindow(QMainWindow):
     def reposition_chat_window(self) -> None:
         if self._chat_controller is not None:
             self._chat_controller.reposition_window()
+
+    def set_pet_glow(self, color: QColor | None, blur_radius: float = 0.0) -> None:
+        self._label.set_glow(color, blur_radius)
 
     def get_pet_display_global_rect(self) -> QRect:
         local_rect = self._label.rect()

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -12,12 +14,12 @@ BUILD_DIR = EXPORT_DIR / "build"
 PYI_DIR = EXPORT_DIR / "pyinstaller"
 DIST_DIR = EXPORT_DIR / "dist"
 APP_PATH = EXPORT_DIR / f"{APP_NAME}.app"
-HELPER_BIN = BUILD_DIR / "audio_level_helper_bin"
-SWIFT_CACHE_DIR = BUILD_DIR / "swift-module-cache"
 PYI_WORK_DIR = BUILD_DIR / "pyinstaller-work"
 ICON_SOURCE = ROOT / "resources" / "app_icon.png"
 ICONSET_DIR = BUILD_DIR / "app_icon.iconset"
 ICON_FILE = BUILD_DIR / "app_icon.icns"
+_EXCLUDED_PLUGIN_DIRS = frozenset({"vendor", "selftest", "build", "__pycache__"})
+_EXCLUDED_PLUGIN_SUFFIXES = frozenset({".c", ".cpp", ".h", ".swift"})
 
 
 def _clean_dir(path: Path) -> None:
@@ -36,19 +38,41 @@ def _prepare_export_dirs() -> None:
     PYI_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def _build_swift_helper() -> None:
-    subprocess.run(
-        [
-            "swiftc",
-            "-O",
-            "-module-cache-path",
-            str(SWIFT_CACHE_DIR),
-            str(ROOT / "helpers" / "audio_level_helper.swift"),
-            "-o",
-            str(HELPER_BIN),
-        ],
-        check=True,
-    )
+def _plugin_pyinstaller_args() -> list[str]:
+    plugins_dir = ROOT / "plugins"
+    if not plugins_dir.is_dir():
+        return []
+    args: list[str] = []
+    for path in sorted(plugins_dir.iterdir()):
+        if path.name.startswith((".", "_")) or path.name in _EXCLUDED_PLUGIN_DIRS:
+            continue
+        if path.is_file() and path.suffix == ".py":
+            args.extend(["--hidden-import", f"plugins.{path.stem}", "--add-data", f"{path}:plugins"])
+            continue
+        entry = path / "plugin.py"
+        if not (path.is_dir() and entry.is_file()):
+            continue
+        args.extend(["--hidden-import", f"plugins.{path.name}.plugin", "--add-data", f"{entry}:plugins/{path.name}"])
+        if (path / "helpers").is_dir():
+            helper_bins = [
+                bin_file
+                for bin_file in sorted(path.glob("helpers/*/bin/*"))
+                if (
+                    bin_file.is_file()
+                    and os.access(bin_file, os.X_OK)
+                    and not bin_file.name.startswith(".")
+                    and bin_file.suffix.lower() not in _EXCLUDED_PLUGIN_SUFFIXES
+                    and not any(
+                        part.startswith((".", "_")) or part in _EXCLUDED_PLUGIN_DIRS
+                        for part in bin_file.relative_to(path).parts[:-1]
+                    )
+                )
+            ]
+            if not helper_bins:
+                raise RuntimeError(f"插件 {path.name} 包含 helpers/ 目录但缺少可执行二进制")
+            for bin_file in helper_bins:
+                args.extend(["--add-binary", f"{bin_file}:{bin_file.parent.relative_to(ROOT)}"])
+    return args
 
 
 def _build_icon() -> None:
@@ -75,6 +99,8 @@ def _build_app() -> None:
         "--windowed",
         "--name",
         APP_NAME,
+        "--osx-bundle-identifier",
+        "com.vpet.for.mac",
         "--icon",
         str(ICON_FILE),
         "--distpath",
@@ -87,8 +113,7 @@ def _build_app() -> None:
         f"{ROOT / 'assets'}:assets",
         "--add-data",
         f"{ROOT / 'config'}:config",
-        "--add-binary",
-        f"{HELPER_BIN}:helpers",
+        *_plugin_pyinstaller_args(),
         str(ROOT / "main.py"),
     ]
     subprocess.run(cmd, check=True)
@@ -101,12 +126,21 @@ def _finalize_app() -> None:
     shutil.move(str(built_app), str(APP_PATH))
     if DIST_DIR.exists():
         shutil.rmtree(DIST_DIR)
+    info_plist = APP_PATH / "Contents" / "Info.plist"
+    if not info_plist.exists():
+        raise RuntimeError(f"没找到 Info.plist: {info_plist}")
+    with info_plist.open("rb") as f:
+        plist_data = plistlib.load(f)
+    plist_data["NSAudioCaptureUsageDescription"] = (
+        "用于监听系统播放的音乐音量与节拍，让桌宠随音乐跳舞。"
+    )
+    with info_plist.open("wb") as f:
+        plistlib.dump(plist_data, f)
     subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(APP_PATH)], check=False)
 
 
 def main() -> int:
     _prepare_export_dirs()
-    _build_swift_helper()
     _build_icon()
     _build_app()
     _finalize_app()

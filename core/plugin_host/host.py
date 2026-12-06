@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import math
 from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import QObject, QRect, pyqtSignal
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QApplication
 
 from core.playback.catalog import AnimationCatalog
@@ -16,6 +18,11 @@ from core.plugin_host.runtime import PluginRuntime
 
 if TYPE_CHECKING:
     from core.animation import PetAnimationDirector
+
+
+def _call_bool(obj: Any, attr: str) -> bool:
+    fn = getattr(obj, attr, None)
+    return callable(fn) and bool(fn())
 
 
 @dataclass(frozen=True)
@@ -30,6 +37,7 @@ class PluginHost(QObject):
     """v2 插件唯一宿主门面：托管独占控制权、分段动画、窗口几何与通用输入钩子。"""
 
     pet_state_changed = pyqtSignal(str)
+    interaction_finished = pyqtSignal()
     return_preset_requested = pyqtSignal()
     window_resized = pyqtSignal()
     drag_moved = pyqtSignal()
@@ -67,6 +75,9 @@ class PluginHost(QObject):
         self._playback_on_finished: Callable[[], None] | None = None
         self._playback_on_loop_entered: tuple[int, Callable[[], None]] | None = None
         self._playback_token = 0
+        self._single_owner: str | None = None
+        self._glow_owner: str | None = None
+        self._interaction_paused_owner: str | None = None
         self._fallback_mode: str = default_mode
         self._drag_finished_hooks: list[Callable[[], bool]] = []
         self._pointer_override: PointerOverride | None = None
@@ -79,8 +90,7 @@ class PluginHost(QObject):
             self._director.interaction_finished.connect(self._on_director_interaction_finished)
 
     def can_start_exclusive(self) -> bool:
-        automated_active = getattr(self._window, "automated_action_active", None)
-        if callable(automated_active) and automated_active():
+        if _call_bool(self._window, "automated_action_active"):
             return False
         if self._single_player is not None and self._single_player.blocks_interaction():
             return False
@@ -148,12 +158,76 @@ class PluginHost(QObject):
     def pet_state(self) -> str:
         return self._director.pet_state()
 
+    def is_interaction_active(self, owner: str | None = None) -> bool:
+        if self._interaction_paused_owner is not None:
+            return True
+        if self._director_interaction_active():
+            return True
+        return self._single_player_busy(exclude_owner=owner)
+
     def is_action_available(self, action_id: str) -> bool:
         return self._animation_catalog.is_mode_available(
             action_id,
             self.pet_state(),
             action_type="phased",
         )
+
+    def is_single_available(self, action_id: str) -> bool:
+        if self._single_player is None:
+            return False
+        return self._animation_catalog.is_single_available(action_id, self.pet_state())
+
+    def play_single(
+        self,
+        owner: str,
+        action_id: str,
+        *,
+        on_finished: Callable[[], None] | None = None,
+        external_clock: bool = False,
+    ) -> bool:
+        if self._plugin_runtime.action_owner() != owner or self._single_player is None:
+            return False
+        if self._single_owner != owner and self._single_player_busy():
+            return False
+        try:
+            clip = self._animation_catalog.single_for(action_id, self.pet_state())
+        except KeyError:
+            return False
+
+        self._playback_token += 1
+        token = self._playback_token
+        self._phased_player.stop()
+        self._clear_playback_state()
+        if self._single_owner == owner:
+            self._single_owner = None
+            self._single_player.stop()
+        if self._interaction_paused_owner == owner:
+            self._interaction_paused_owner = None
+        if self._visual_override_owner == owner:
+            self._release_visual_override()
+
+        self._single_owner = owner
+
+        def _handle_single_finished() -> None:
+            if token != self._playback_token:
+                return
+            if self._single_owner == owner:
+                self._single_owner = None
+            if on_finished is not None:
+                on_finished()
+
+        started = self._single_player.play(
+            clip,
+            on_finished=_handle_single_finished,
+            resume=False,
+            interruptible=True,
+            external_clock=external_clock,
+        )
+        if not started:
+            if self._single_owner == owner:
+                self._single_owner = None
+            return False
+        return True
 
     def play_phased(
         self,
@@ -165,6 +239,7 @@ class PluginHost(QObject):
         skip_start: bool = False,
         on_finished: Callable[[], None] | None = None,
         on_loop_entered: Callable[[], None] | None = None,
+        external_loop_clock: bool = False,
     ) -> bool:
         if self._plugin_runtime.action_owner() != owner:
             return False
@@ -173,6 +248,12 @@ class PluginHost(QObject):
             return False
 
         self._phased_player.stop()
+        if self._single_owner == owner:
+            self._single_owner = None
+            if self._single_player is not None:
+                self._single_player.stop()
+        if self._interaction_paused_owner == owner:
+            self._interaction_paused_owner = None
         self._acquire_visual_override(owner)
         self._director.stop()
 
@@ -196,7 +277,11 @@ class PluginHost(QObject):
         factory = self._mode_factory(action_id)
         if loop_forever:
             started = self._phased_player.play_forever(
-                mode, _handle_finished, mode_factory=factory, skip_start=skip_start
+                mode,
+                _handle_finished,
+                mode_factory=factory,
+                skip_start=skip_start,
+                external_loop_clock=external_loop_clock,
             )
         else:
             started = self._phased_player.play(
@@ -205,6 +290,7 @@ class PluginHost(QObject):
                 on_finished=_handle_finished,
                 mode_factory=factory,
                 skip_start=skip_start,
+                external_loop_clock=external_loop_clock,
             )
 
         if not started:
@@ -238,18 +324,85 @@ class PluginHost(QObject):
             mode_factory=self._mode_factory(self._playback_action_id),
         )
 
+    def playback_loop_progress(self, owner: str) -> tuple[int, int] | None:
+        if self._playback_owner == owner and self._phased_player.is_active():
+            return self._phased_player.loop_progress()
+        if self._is_owned_single_active(owner):
+            getter = getattr(self._single_player, "progress", None)
+            if callable(getter):
+                return getter()
+        return None
+
+    def sync_playback_elapsed_ms(self, owner: str, elapsed_ms: float) -> bool:
+        if self._playback_owner == owner and self._phased_player.is_active():
+            return self._phased_player.sync_loop_elapsed_ms(elapsed_ms)
+        if self._is_owned_single_active(owner):
+            syncer = getattr(self._single_player, "sync_elapsed_ms", None)
+            if callable(syncer):
+                return bool(syncer(elapsed_ms))
+        return False
+
+    def set_pet_glow(
+        self,
+        owner: str,
+        color: QColor | None,
+        blur_radius: float = 0.0,
+    ) -> bool:
+        if isinstance(blur_radius, bool) or not math.isfinite(blur_radius):
+            return False
+        if color is None or not color.isValid() or color.alpha() <= 0 or blur_radius <= 0.0:
+            return self._clear_pet_glow(owner)
+        if (
+            self._plugin_runtime.action_owner() != owner
+            or self._interaction_paused_owner == owner
+        ):
+            return False
+        self._glow_owner = owner
+        self._apply_pet_glow(color, float(blur_radius))
+        return True
+
+    def pause_for_interaction(self) -> None:
+        if self._plugin_runtime.quiet_active() or self._interaction_paused_owner is not None:
+            return
+        if self._single_owner is not None and _call_bool(self._single_player, "is_active"):
+            if self._single_player.pause():
+                self._interaction_paused_owner = self._single_owner
+        elif self._playback_owner is not None and self._phased_player.is_active():
+            if self._phased_player.pause():
+                self._interaction_paused_owner = self._playback_owner
+                if self._visual_override_owner == self._playback_owner:
+                    self._release_visual_override()
+        self._clear_pet_glow(self._interaction_paused_owner)
+
+    def resume_after_interaction(self) -> None:
+        if self._director_interaction_active():
+            return
+        if self._single_player_busy(exclude_owner=self._interaction_paused_owner):
+            return
+        self._resume_paused_owner()
+        self.interaction_finished.emit()
+
     def stop_playback(self, owner: str) -> None:
         if (
             self._playback_owner != owner
+            and self._single_owner != owner
+            and self._interaction_paused_owner != owner
             and self._plugin_runtime.action_owner() != owner
             and self._visual_override_owner != owner
         ):
             return
         self._playback_token += 1
-        self._playback_on_loop_entered = None
-        self._phased_player.stop()
+        if self._playback_owner == owner or self._plugin_runtime.action_owner() == owner:
+            self._playback_on_loop_entered = None
+            self._phased_player.stop()
         if self._playback_owner == owner:
             self._clear_playback_state()
+        if self._single_owner == owner:
+            self._single_owner = None
+            if self._single_player is not None:
+                self._single_player.stop()
+        if self._interaction_paused_owner == owner:
+            self._interaction_paused_owner = None
         if self._visual_override_owner == owner:
             self._release_visual_override()
 
@@ -280,10 +433,8 @@ class PluginHost(QObject):
     ) -> bool:
         if self._plugin_runtime.action_owner() != owner:
             return False
-        is_active = getattr(self._director, "is_interaction_active", None)
         if (
-            not callable(is_active)
-            or not is_active()
+            not self._director_interaction_active()
             or not hasattr(self._director, "interaction_finished")
         ):
             return False
@@ -298,6 +449,11 @@ class PluginHost(QObject):
 
     def notify_drag_finished(self) -> bool:
         return any(callback() for callback in tuple(self._drag_finished_hooks))
+
+    def notify_plugin_state_changed(self) -> None:
+        sync = getattr(self._window, "_sync_custom_panel", None)
+        if callable(sync):
+            sync()
 
     def set_pointer_override(
         self,
@@ -362,6 +518,47 @@ class PluginHost(QObject):
         self._pending_interaction_on_finished = None
         if owner is not None and self._plugin_runtime.action_owner() == owner and callback is not None:
             callback()
+        if self._interaction_paused_owner is not None and not self._single_player_busy(
+            exclude_owner=self._interaction_paused_owner
+        ):
+            self._resume_paused_owner()
+        self.interaction_finished.emit()
+
+    def _resume_paused_owner(self) -> None:
+        owner = self._interaction_paused_owner
+        self._interaction_paused_owner = None
+        if owner is None:
+            return
+        if self._plugin_runtime.action_owner() != owner or self._plugin_runtime.quiet_active():
+            return
+        if self._single_owner == owner and self._single_player is not None:
+            if _call_bool(self._single_player, "is_paused"):
+                self._single_player.resume()
+            return
+        if self._playback_owner == owner and self._phased_player.is_paused():
+            self._acquire_visual_override(owner)
+            self._director.stop()
+            self._phased_player.resume()
+
+    def _director_interaction_active(self) -> bool:
+        return _call_bool(self._director, "is_interaction_active")
+
+    def _is_owned_single_active(self, owner: str) -> bool:
+        return (
+            self._single_owner == owner
+            and self._interaction_paused_owner != owner
+            and not _call_bool(self._single_player, "is_paused")
+            and _call_bool(self._single_player, "is_active")
+        )
+
+    def _single_player_busy(self, *, exclude_owner: str | None = None) -> bool:
+        if self._single_player is None:
+            return False
+        if exclude_owner is not None and self._single_owner == exclude_owner:
+            return False
+        return _call_bool(self._single_player, "is_active") or _call_bool(
+            self._single_player, "is_paused"
+        )
 
     def _cleanup_owner_resources(self, owner: str) -> None:
         if self._pending_interaction_owner == owner:
@@ -369,10 +566,27 @@ class PluginHost(QObject):
             self._pending_interaction_on_finished = None
             self.cancel_active_user_interaction()
         self.clear_pointer_override(owner)
-        if self._playback_owner == owner:
+        self._clear_pet_glow(owner)
+        if (
+            self._playback_owner == owner
+            or self._single_owner == owner
+            or self._interaction_paused_owner == owner
+        ):
             self.stop_playback(owner)
         if self._visual_override_owner == owner:
             self._release_visual_override()
+
+    def _clear_pet_glow(self, owner: str | None) -> bool:
+        if owner is None or self._glow_owner != owner:
+            return False
+        self._glow_owner = None
+        self._apply_pet_glow(None, 0.0)
+        return True
+
+    def _apply_pet_glow(self, color: QColor | None, blur_radius: float) -> None:
+        setter = getattr(self._window, "set_pet_glow", None)
+        if callable(setter):
+            setter(color, blur_radius)
 
     def _acquire_visual_override(self, owner: str) -> None:
         if self._visual_override_owner is not None:
@@ -388,6 +602,8 @@ class PluginHost(QObject):
         self._director.end_visual_override()
 
     def _resume_director_mode(self) -> None:
+        if self._director_interaction_active():
+            return
         for mode_id in (self._fallback_mode, self._default_mode):
             if mode_id and self._director.is_mode_available(mode_id):
                 self._director.resume_mode(mode_id)

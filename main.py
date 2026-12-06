@@ -10,6 +10,7 @@ from PyQt6.QtCore import QProcess, QTimer
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
+from core.app_paths import acquire_pet_runtime_lock, release_pet_runtime_lock
 from core.raising.activity import load_activity_catalog
 from core.animation import InteractionWarmupSpec, PressHoldAnimator, PetAnimationDirector
 from core.auto_move import AutoMoveController
@@ -48,6 +49,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     apply_app_theme(app)
     app.setWindowIcon(QIcon(str(APP_ICON)))
+    lock_fd = acquire_pet_runtime_lock()
 
     try:
         config = load_action_config()
@@ -276,6 +278,8 @@ def main() -> int:
         box.setDetailedText(str(exc))
         box.exec()
         return 1
+    finally:
+        release_pet_runtime_lock(lock_fd)
 
 
 if __name__ == "__main__":

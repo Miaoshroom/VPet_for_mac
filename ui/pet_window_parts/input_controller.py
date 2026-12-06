@@ -133,6 +133,9 @@ def interaction_end_locked(self) -> bool:
 
 
 def pause_plugins_for_interaction(self) -> None:
+    host = _plugin_host(self)
+    if host is not None:
+        host.pause_for_interaction()
     for plugin in self._plugins:
         pause = getattr(plugin, "pause_for_interaction", None)
         if callable(pause):
@@ -140,6 +143,9 @@ def pause_plugins_for_interaction(self) -> None:
 
 
 def resume_plugins_after_interaction(self) -> None:
+    host = _plugin_host(self)
+    if host is not None:
+        host.resume_after_interaction()
     for plugin in self._plugins:
         resume = getattr(plugin, "resume_after_interaction", None)
         if callable(resume):

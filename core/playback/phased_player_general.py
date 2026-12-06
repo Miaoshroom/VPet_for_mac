@@ -27,6 +27,7 @@ class PhasedSequencePlayer(QObject):
         self._loop_forever = False
         self._phase = "idle"
         self._paused = False
+        self._external_loop_clock: bool = False
         self._on_finished: Callable[[], None] | None = None
         self._mode_factory: Callable[[], Mode] | None = None
 
@@ -36,6 +37,16 @@ class PhasedSequencePlayer(QObject):
     def is_paused(self) -> bool:
         return self._paused
 
+    def loop_progress(self) -> tuple[int, int] | None:
+        if self._phase != "loop" or self._mode is None or self._paused:
+            return None
+        return (self._player.elapsed_ms(), self._mode.loop.duration_ms)
+
+    def sync_loop_elapsed_ms(self, elapsed_ms: float) -> bool:
+        if self._phase != "loop" or self._mode is None or self._paused or not self._external_loop_clock:
+            return False
+        return self._player.sync_elapsed_ms(elapsed_ms)
+
     def play(
         self,
         mode: Mode,
@@ -44,8 +55,15 @@ class PhasedSequencePlayer(QObject):
         *,
         mode_factory: Callable[[], Mode] | None = None,
         skip_start: bool = False,
+        external_loop_clock: bool = False,
     ) -> bool:
-        if not self._start(mode, on_finished, mode_factory, skip_start=skip_start):
+        if not self._start(
+            mode,
+            on_finished,
+            mode_factory,
+            skip_start=skip_start,
+            external_loop_clock=external_loop_clock,
+        ):
             return False
         self._loop_left = max(1, int(loop_count))
         self._loop_forever = False
@@ -59,8 +77,15 @@ class PhasedSequencePlayer(QObject):
         *,
         mode_factory: Callable[[], Mode] | None = None,
         skip_start: bool = False,
+        external_loop_clock: bool = False,
     ) -> bool:
-        if not self._start(mode, on_finished, mode_factory, skip_start=skip_start):
+        if not self._start(
+            mode,
+            on_finished,
+            mode_factory,
+            skip_start=skip_start,
+            external_loop_clock=external_loop_clock,
+        ):
             return False
         self._loop_left = 0
         self._loop_forever = True
@@ -78,10 +103,11 @@ class PhasedSequencePlayer(QObject):
         self._mode = mode
         self._mode_factory = mode_factory
         self._phase = "loop"
-        self._loop_left = 0
-        self._loop_forever = True
+        if self._loop_forever or self._loop_left <= 0:
+            self._loop_left = 0
+            self._loop_forever = True
         if not self._paused:
-            self._player.play(mode.loop, loop=False)
+            self._play_current_phase()
         return True
 
     def finish(self) -> bool:
@@ -93,8 +119,7 @@ class PhasedSequencePlayer(QObject):
         self._loop_forever = False
         self._phase = "end"
         if not self._paused:
-            assert self._mode.end is not None
-            self._player.play(self._mode.end, loop=False)
+            self._play_current_phase()
         return True
 
     def pause(self) -> bool:
@@ -112,6 +137,8 @@ class PhasedSequencePlayer(QObject):
         return True
 
     def stop(self) -> None:
+        self._external_loop_clock = False
+        self._player.set_external_clock(False)
         self._player.stop()
         self._mode = None
         self._loop_left = 0
@@ -128,12 +155,14 @@ class PhasedSequencePlayer(QObject):
         mode_factory: Callable[[], Mode] | None,
         *,
         skip_start: bool = False,
+        external_loop_clock: bool = False,
     ) -> bool:
         if self.is_active() or not mode.is_phased or mode.start is None or mode.end is None:
             return False
         self._mode = mode
         self._phase = "loop" if skip_start else "start"
         self._paused = False
+        self._external_loop_clock = bool(external_loop_clock)
         self._on_finished = on_finished
         self._mode_factory = mode_factory
         return True
@@ -142,18 +171,18 @@ class PhasedSequencePlayer(QObject):
         if self._mode is None:
             self.stop()
             return
-        if self._phase == "start":
-            assert self._mode.start is not None
-            self._player.play(self._mode.start, loop=False)
+        clip_map = {
+            "start": self._mode.start,
+            "loop": self._mode.loop,
+            "end": self._mode.end,
+        }
+        clip = clip_map.get(self._phase)
+        if clip is None:
+            self.stop()
             return
-        if self._phase == "loop":
-            self._player.play(self._mode.loop, loop=False)
-            return
-        if self._phase == "end":
-            assert self._mode.end is not None
-            self._player.play(self._mode.end, loop=False)
-            return
-        self.stop()
+        is_loop = self._phase == "loop"
+        self._player.set_external_clock(is_loop and self._external_loop_clock)
+        self._player.play(clip, loop=False)
 
     def _on_clip_finished(self) -> None:
         if self._paused:
@@ -163,7 +192,7 @@ class PhasedSequencePlayer(QObject):
             return
         if self._phase == "start":
             self._phase = "loop"
-            self._player.play(self._mode.loop, loop=False)
+            self._play_current_phase()
             self.loop_entered.emit()
             return
         if self._phase == "loop":
@@ -175,8 +204,7 @@ class PhasedSequencePlayer(QObject):
                 self._play_next_loop()
                 return
             self._phase = "end"
-            assert self._mode.end is not None
-            self._player.play(self._mode.end, loop=False)
+            self._play_current_phase()
             return
         if self._phase == "end":
             on_finished = self._on_finished
@@ -187,10 +215,7 @@ class PhasedSequencePlayer(QObject):
 
     def _play_next_loop(self) -> None:
         self._refresh_mode_for_next_loop()
-        if self._mode is None:
-            self.stop()
-            return
-        self._player.play(self._mode.loop, loop=False)
+        self._play_current_phase()
 
     def _refresh_mode_for_next_loop(self) -> None:
         if self._mode_factory is None:

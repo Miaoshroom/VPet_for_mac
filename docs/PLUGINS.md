@@ -18,7 +18,9 @@
 }
 ```
 
-数组里的名字就是要加载的插件。想临时关闭某个插件，就把它从数组里移除（或在编辑器「插件开关」Tab 中勾选保存）。
+数组里的名字就是要加载的插件。想临时关闭某个插件，就把它从数组里移除（或在编辑器「插件开关」Tab 中取消勾选保存）。
+
+如需彻底卸载插件，标准流程为：**先在编辑器「插件开关」取消勾选并保存，再删除对应插件文件或目录**（若直接删除目录，启动加载器会跳过缺失入口，不影响其余插件加载）。
 
 例如只保留贴纸和贴墙藏起：
 
@@ -45,7 +47,7 @@ config/plugin_config/
 | --- | --- | --- |
 | `show_sticker.json` | 自动发表情 | 表情列表、出现间隔、显示位置、显示大小 |
 | `eat_files.json` | 吃文件 | 吃文件动画、废纸篓路径 |
-| `music_dance.json` | 随音乐跳舞 | 音量阈值、舞蹈动作、单次动画插入概率 |
+| `music_dance.json` | 随音乐跳舞 | 音量阈值、节拍对齐、白名单音乐应用、舞蹈动作、单次动画插入概率 |
 | `tomato_clock.json` | 番茄钟 | 工作/休息时长、计时器位置、动作分组 |
 | `side_hide.json` | 贴墙藏起 | 贴边触发距离、贴墙/爬墙偏移比例、拖出阈值、轻点敲敲与自动爬下参数 |
 
@@ -99,8 +101,11 @@ config/plugin_config/music_dance.json
 | 字段 | 说明 |
 | --- | --- |
 | `enabled` | 是否启用 |
-| `start_threshold` | 音量超过这个值时开始跳舞 |
-| `stop_threshold` | 音量低于这个值时停止跳舞 |
+| `helper` | 音频采集 Helper 方案目录名（默认 `"btrack"`，对应 `plugins/music_dance/helpers/<name>/bin/audio_helper`） |
+| `start_threshold` | 白名单应用正在输出且系统音量 RMS 大于 0 并达到该值持续 `0.8s` 时起舞 |
+| `stop_threshold` | RMS 音量降到该值或以下并持续 `1.5s` 时停舞 |
+| `beat_sync` | 是否开启主节拍时钟（`MasterBeatClock`）外部时钟对齐（默认 `true`） |
+| `music_apps` | 白名单音乐软件 Bundle ID 列表（默认网易云音乐与 MyGo Music，精确或点号前缀匹配）。只有白名单命中且系统未静音时才跳舞，`[]` 会禁用自动起舞 |
 | `phased_modes` | 可选舞蹈动作列表 |
 | `phased_loop_min` | 每次舞蹈最少循环次数 |
 | `phased_loop_max` | 每次舞蹈最多循环次数 |
@@ -109,7 +114,7 @@ config/plugin_config/music_dance.json
 | `single_repeat_min` | 单次动作最少重复次数 |
 | `single_repeat_max` | 单次动作最多重复次数 |
 
-`phased_modes` 里的动作一定要是 `phased`，`single_modes` 里的动作一定要是 `single`。当用户把桌宠拖到屏幕边缘进入高优先级安静模式时，跳舞会自动被抢占并停止。
+该插件自包含在 `plugins/music_dance/`（`plugin.py`、`connector.py`、`dev_hud.py`、`helpers/btrack/`），随附预编译 macOS `arm64` CoreAudio Helper（Intel 机型或需离线重编可执行 `uv run python plugins/music_dance/helpers/btrack/build.py`）。系统静音时不会触发起舞；若白名单应用持续输出但连续 10 秒收到全零帧，或组件启动/架构不兼容/意外退出，会弹出非模态指引提示并同步面板状态。`phased_modes` 里的动作一定要是 `phased`，`single_modes` 里的动作一定要是 `single`。当用户把桌宠拖到屏幕边缘进入高优先级安静模式时，跳舞会自动被抢占并停止。
 
 ## tomato_clock：番茄钟
 
@@ -206,6 +211,7 @@ plugins/side_hide.py
 
 ```text
 plugins/eat_files/plugin.py
+plugins/music_dance/plugin.py
 ```
 
 ### 2. 插件类名
@@ -273,17 +279,22 @@ class MyPlugin:
 | **独占控制权** | `can_start_exclusive()` | 检查当前是否无养成活动、照顾动画或不可打断 `single` 动画运行 |
 | | `try_begin_exclusive(owner, priority, *, on_preempted=None, quiet=False)` | 申请控制权；成功后自动停 `mode_autoswitch` 并打断 `auto_move` |
 | | `end_exclusive(owner, *, resume_mode=True)` | 释放控制权、停播并解除 `visual_override`；`shutdown()` 传 `resume_mode=False` |
-| **托管式动画** | `play_phased(owner, action_id, *, loop_forever=True, loop_count=1, on_finished=None, on_loop_entered=None)` | 经宿主唯一通道播放分段动画并自动维护 `visual_override`；`on_loop_entered` 在 `start` 首次进入 `loop` 时触发一次 |
+| **托管式动画** | `play_phased(owner, action_id, *, loop_forever=True, loop_count=1, on_finished=None, on_loop_entered=None, external_loop_clock=False)` | 经宿主唯一通道播放分段动画并自动维护 `visual_override`；`on_loop_entered` 在 `start` 首次进入 `loop` 时触发一次 |
 | | `finish_phased(owner, *, on_finished=None)` | 触发当前分段动画进入 `end` 收尾阶段 |
 | | `refresh_phased_state(owner)` | 表现状态变化后将当前循环切到新状态变体 |
 | | `stop_playback(owner)` | 立即停播当前托管动画（不释放独占锁） |
 | | `is_action_available(action_id)` / `pet_state()` | 查询当前状态下分段动作是否可播及当前表现状态 |
+| | `is_single_available(action_id)` / `play_single(owner, action_id, *, on_finished=None, external_clock=False)` | 查询单次动作是否可播，并经宿主安全播放可打断的 `single` 动画（可选外部时钟驱动） |
+| | `playback_loop_progress(owner)` / `sync_playback_elapsed_ms(owner, elapsed_ms)` | 查询当前托管动画进度 `(elapsed_ms, duration_ms)`，并在外部时钟模式下按毫秒同步帧位置 |
+| | `set_pet_glow(owner, color, blur_radius=0.0)` | 为当前独占动作设置或清除桌宠外发光效果 |
 | **窗口几何** | `window_rect()` / `screen_bounds()` | 获取窗口全局矩形与所在屏幕 `(geometry, availableGeometry)` |
 | | `move_window(x, y)` | 移动窗口并同步重排状态面板与聊天窗口 |
 | | `cancel_active_user_interaction()` | 立即取消正在进行的按住互动（如吸附时跳过 `raise` 收尾） |
 | **交互与信号** | `register_drag_finished_hook(callback)` | 注册拖拽松手钩子；返回 `True` 表示接管松手流程 |
+| | `notify_plugin_state_changed()` | 插件运行期主动变更启停状态时，通知宿主刷新状态面板开关显示 |
 | | `set_pointer_override(owner, *, on_click=None, on_drag_start=None, drag_threshold_px=None)` / `clear_pointer_override(owner)` | 接管或解除窗口左键点击与拖拽 |
-| | `pet_state_changed` / `return_preset_requested` / `window_resized` / `drag_moved` | Qt 信号，通知表现状态变化、「回到预设位置」、窗口尺寸变化与拖拽移动 |
+| | `is_interaction_active(owner=None)` / `pause_for_interaction()` / `resume_after_interaction()` | 查询是否处于用户或外部单次互动中，以及在用户互动期间统一暂停与恢复托管插件动画 |
+| | `pet_state_changed` / `interaction_finished` / `return_preset_requested` / `window_resized` / `drag_moved` | Qt 信号，通知表现状态变化、互动结束、「回到预设位置」、窗口尺寸变化与拖拽移动 |
 
 #### v2 插件架构红线
 
