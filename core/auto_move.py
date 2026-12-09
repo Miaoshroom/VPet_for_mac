@@ -15,6 +15,9 @@ from PyQt6.QtWidgets import QApplication
 from core.animation import Mode, PetAnimationDirector
 from core.app_paths import config_path
 
+DEFAULT_WALL_RETURN_MIN_PX = 30
+DEFAULT_WALL_RETURN_MAX_PX = 80
+
 
 @dataclass(frozen=True)
 class MoveRule:
@@ -70,6 +73,15 @@ class AutoMoveController(QObject):
         self._distance_max_px = max(0, int(settings.get("distance_max_px", 0)))
         self._edge_snap_chance = _clamp(float(settings.get("edge_snap_chance", 0.0)), 0.0, 1.0)
         self._wall_climb_chance = _clamp(float(settings.get("wall_climb_chance", 0.0)), 0.0, 1.0)
+        # 兼容老版本打包用户缺少新键的 move_settings.json，仅显式设 <=0 时关闭
+        self._wall_return_max_px = max(
+            0,
+            int(settings.get("wall_return_max_px", DEFAULT_WALL_RETURN_MAX_PX)),
+        )
+        self._wall_return_min_px = min(
+            max(0, int(settings.get("wall_return_min_px", DEFAULT_WALL_RETURN_MIN_PX))),
+            self._wall_return_max_px,
+        )
         boundary = settings["boundary_px"]
         self._boundary = Boundary(
             left=int(boundary["left"]),
@@ -90,7 +102,9 @@ class AutoMoveController(QObject):
         self._active = False
         self._current_rule: MoveRule | None = None
         self._current_move_mode: Mode | None = None
+        self._current_is_return = False
         self._pending_rule: MoveRule | None = None
+        self._pending_end_action: str | None = None
         self._vx = 0.0
         self._vy = 0.0
         self._x = 0.0
@@ -128,11 +142,13 @@ class AutoMoveController(QObject):
     def stop(self) -> None:
         self._timer.stop()
         self._pending_rule = None
+        self._pending_end_action = None
         if self._active:
             self._finish_move(restart_timer=False)
 
     def interrupt(self) -> None:
         self._pending_rule = None
+        self._pending_end_action = None
         if self._active:
             self._finish_move(restart_timer=True)
 
@@ -151,6 +167,7 @@ class AutoMoveController(QObject):
             or self._single_active()
             or self._action_blocked()
             or self._director.is_interaction_active()
+            or getattr(self._director, "is_visual_override_active", lambda: False)()
         )
 
     def _maybe_move(self) -> None:
@@ -164,7 +181,7 @@ class AutoMoveController(QObject):
         self._start_move(self._pick_rule(candidates))
 
     def _available_rules(self) -> list[MoveRule]:
-        rect = self._window.geometry()
+        rect = self._window_rect()
         min_x, min_y, max_x, max_y = _limits(self._screen_bounds(), rect, self._boundary)
         can_move_left = rect.x() > min_x
         can_move_right = rect.x() < max_x
@@ -201,7 +218,7 @@ class AutoMoveController(QObject):
         return top_rules or rules
 
     def _pick_rule(self, candidates: list[MoveRule]) -> MoveRule:
-        rect = self._window.geometry()
+        rect = self._window_rect()
         min_x, min_y, max_x, max_y = _limits(self._screen_bounds(), rect, self._boundary)
         weights = [
             min(d, self._distance_max_px) if self._distance_max_px > 0 else d
@@ -229,7 +246,7 @@ class AutoMoveController(QObject):
             or self._wall_climb_chance <= 0
         ):
             return None
-        rect = self._window.geometry()
+        rect = self._window_rect()
         min_x, min_y, max_x, _ = _limits(self._screen_bounds(), rect, self._boundary)
         if rect.y() <= min_y + 1:
             return None
@@ -247,7 +264,44 @@ class AutoMoveController(QObject):
             return random.choice(climb_rules)
         return None
 
-    def _start_move(self, rule: MoveRule) -> bool:
+    def _offscreen_side(self) -> str | None:
+        rect = self._window_rect()
+        screen_min_x, _, screen_max_x, _ = _screen_limits(self._screen_bounds(), rect)
+        if rect.x() < screen_min_x:
+            return "left"
+        if rect.x() > screen_max_x:
+            return "right"
+        return None
+
+    def _should_wall_return(self) -> bool:
+        return self._wall_return_max_px > 0 and self._offscreen_side() is not None
+
+    def _wall_return_rule(self) -> MoveRule | None:
+        side = self._offscreen_side()
+        if side is None:
+            return None
+        rect = self._window_rect()
+        _, min_y, _, _ = _limits(self._screen_bounds(), rect, self._boundary)
+        rule_type = "horizontal_top" if rect.y() <= min_y else "horizontal"
+        inward = 1.0 if side == "left" else -1.0
+        candidates = [
+            rule
+            for rule in self._rules
+            if rule.type == rule_type
+            and _vector_for(rule)[0] * inward > 0
+            and (mode := self._mode_for_rule(rule)) is not None
+            and mode.is_phased
+        ]
+        return random.choice(candidates) if candidates else None
+
+    def _clamp_x_into_screen(self) -> None:
+        rect = self._window_rect()
+        screen_min_x, _, screen_max_x, _ = _screen_limits(self._screen_bounds(), rect)
+        clamped_x = round(_clamp(rect.x(), screen_min_x, screen_max_x))
+        if clamped_x != rect.x():
+            self._window.move(clamped_x, self._window.y())
+
+    def _start_move(self, rule: MoveRule, *, is_return: bool = False) -> bool:
         mode = self._mode_for_rule(rule)
         if mode is None or not mode.is_phased:
             return False
@@ -257,7 +311,9 @@ class AutoMoveController(QObject):
         self._active = True
         self._current_rule = rule
         self._current_move_mode = active_mode
+        self._current_is_return = is_return
         self._pending_rule = None
+        self._pending_end_action = None
         self._timer.stop()
         self._single_autoswitch.stop()
         if self._mode_autoswitch is not None:
@@ -280,26 +336,45 @@ class AutoMoveController(QObject):
         if nx == 0.0 and ny == 0.0:
             self._finish_move(restart_timer=True)
             return
-        rect = self._window.geometry()
-        min_x, min_y, max_x, max_y = _limits(self._screen_bounds(), rect, self._boundary)
+        rect = self._window_rect()
+        bounds = self._screen_bounds()
         self._x = float(self._window.x())
         self._y = float(self._window.y())
-        max_distance = _max_distance_to_boundary(self._x, self._y, nx, ny, min_x, min_y, max_x, max_y)
-        if max_distance <= 1:
-            self._finish_move(restart_timer=True)
-            return
-        hi = min(self._distance_max_px, max_distance) if self._distance_max_px > 0 else max_distance
-        if (
-            self._current_rule.type == "horizontal"
-            and self._distance_max_px > 0
-            and max_distance <= self._distance_max_px
-            and random.random() < self._edge_snap_chance
-        ):
-            distance = max_distance
+        if self._current_is_return:
+            screen_min_x, _, screen_max_x, _ = _screen_limits(bounds, rect)
+            margin = random.uniform(self._wall_return_min_px, self._wall_return_max_px)
+            target_x = (
+                _clamp(screen_min_x + margin, screen_min_x, screen_max_x)
+                if nx > 0
+                else _clamp(screen_max_x - margin, screen_min_x, screen_max_x)
+            )
+            if (target_x - self._x) * nx <= 0:
+                self._finish_move(restart_timer=True, pending_end_action="clamp")
+                return
+            self._target_x = float(target_x)
+            self._target_y = self._y
         else:
-            distance = random.uniform(min(self._distance_min_px, hi), hi)
-        self._target_x = _clamp(self._x + nx * distance, min_x, max_x)
-        self._target_y = _clamp(self._y + ny * distance, min_y, max_y)
+            min_x, min_y, max_x, max_y = _limits(bounds, rect, self._boundary)
+            max_distance = _max_distance_to_boundary(self._x, self._y, nx, ny, min_x, min_y, max_x, max_y)
+            if max_distance <= 1:
+                self._finish_move(
+                    restart_timer=True,
+                    pending_end_action="return" if self._wall_return_max_px > 0 else None,
+                )
+                return
+            hi = min(self._distance_max_px, max_distance) if self._distance_max_px > 0 else max_distance
+            is_wall_climb = self._current_rule.type in ("left_up", "right_up")
+            snap_horizontal = (
+                self._current_rule.type == "horizontal"
+                and self._distance_max_px > 0
+                and max_distance <= self._distance_max_px
+            )
+            if (snap_horizontal or is_wall_climb) and random.random() < self._edge_snap_chance:
+                distance = max_distance
+            else:
+                distance = random.uniform(min(self._distance_min_px, hi), hi)
+            self._target_x = _clamp(self._x + nx * distance, min_x, max_x)
+            self._target_y = _clamp(self._y + ny * distance, min_y, max_y)
         speed = self._current_rule.speed_px_per_sec
         self._vx = nx * speed
         self._vy = ny * speed
@@ -313,8 +388,21 @@ class AutoMoveController(QObject):
         if remaining <= step_distance:
             self._x = self._target_x
             self._y = self._target_y
+            if self._current_is_return:
+                screen_min_x, _, screen_max_x, _ = _screen_limits(
+                    self._screen_bounds(), self._window_rect()
+                )
+                self._x = _clamp(self._x, screen_min_x, screen_max_x)
+                self._window.move(round(self._x), round(self._y))
+                self._finish_move(restart_timer=True, pending_end_action="clamp")
+                return
             self._window.move(round(self._x), round(self._y))
-            self._finish_move(restart_timer=True, next_rule=self._wall_climb_rule())
+            next_rule = self._wall_climb_rule()
+            self._finish_move(
+                restart_timer=True,
+                next_rule=next_rule,
+                pending_end_action="return" if (next_rule is None and self._wall_return_max_px > 0) else None,
+            )
             return
 
         ratio = step_distance / remaining
@@ -325,7 +413,13 @@ class AutoMoveController(QObject):
     def _current_speed(self) -> float:
         return math.hypot(self._vx, self._vy)
 
-    def _finish_move(self, restart_timer: bool, *, next_rule: MoveRule | None = None) -> None:
+    def _finish_move(
+        self,
+        restart_timer: bool,
+        *,
+        next_rule: MoveRule | None = None,
+        pending_end_action: str | None = None,
+    ) -> None:
         self._generation += 1
         generation = self._generation
         self._move_timer.stop()
@@ -334,7 +428,9 @@ class AutoMoveController(QObject):
         self._active = False
         self._current_rule = None
         self._current_move_mode = None
+        self._current_is_return = False
         self._pending_rule = next_rule
+        self._pending_end_action = pending_end_action
         self._director.end_interaction()
         end_delay = 0
         if rule is not None and mode is not None:
@@ -351,18 +447,37 @@ class AutoMoveController(QObject):
     def _after_move_end(self, generation: int, restart_timer: bool, *, retries: int = 10) -> None:
         if generation != self._generation or self._shutting_down:
             return
-        next_rule = self._pending_rule
-        if next_rule is not None and restart_timer and self._enabled:
+        if (self._pending_rule is not None or self._pending_end_action is not None) and restart_timer and self._enabled:
             if retries > 0 and getattr(self._director, "is_interaction_finishing", lambda: False)():
                 self._schedule_once(
                     self._tick_ms,
                     lambda: self._after_move_end(generation, restart_timer, retries=retries - 1),
                 )
                 return
+            next_rule = self._pending_rule
+            pending_end_action = self._pending_end_action
             self._pending_rule = None
-            if self._can_start_move() and self._start_move(next_rule):
-                return
+            self._pending_end_action = None
+            if self._can_start_move():
+                if next_rule is not None:
+                    mode = self._mode_for_rule(next_rule)
+                    if mode is None or not mode.is_phased:
+                        pending_end_action = "return" if self._wall_return_max_px > 0 else None
+                    elif self._start_move(next_rule):
+                        return
+                    else:
+                        pending_end_action = None
+                if pending_end_action == "clamp":
+                    self._clamp_x_into_screen()
+                elif pending_end_action == "return" and self._should_wall_return():
+                    return_rule = self._wall_return_rule()
+                    if return_rule is not None:
+                        if self._start_move(return_rule, is_return=True):
+                            return
+                    else:
+                        self._clamp_x_into_screen()
         self._pending_rule = None
+        self._pending_end_action = None
         self._single_autoswitch.start()
         if self._mode_autoswitch is not None:
             self._mode_autoswitch.start()
@@ -370,10 +485,17 @@ class AutoMoveController(QObject):
             self._reset_interval()
             self._timer.start()
 
+    def _window_rect(self) -> QRect:
+        # 开发模式有标题栏，统一用外框坐标与 move()/x()/y() 对齐
+        frame_geometry = getattr(self._window, "frameGeometry", None)
+        if callable(frame_geometry):
+            return frame_geometry()
+        return self._window.geometry()
+
     def _screen_bounds(self) -> QRect:
         screen = self._window.screen() or QApplication.primaryScreen()
         if screen is None:
-            return self._window.geometry()
+            return self._window_rect()
         return screen.geometry()
 
 
