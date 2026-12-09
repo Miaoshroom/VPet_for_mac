@@ -157,6 +157,19 @@ def delete_frame(frames: Sequence[BeatFrame], idx: int) -> list[BeatFrame]:
     return result
 
 
+def swap_adjacent_frame(frames: Sequence[BeatFrame], idx: int, delta: int) -> list[BeatFrame]:
+    if delta not in (-1, 1):
+        raise ValueError(f"位移仅支持 -1 或 1: {delta}")
+    target = idx + delta
+    if not (0 <= idx < len(frames) and 0 <= target < len(frames)):
+        raise IndexError(f"帧索引越界: {idx} -> {target}")
+    result = [BeatFrame(f.source_path, f.original_index, f.delay_ms, f.anchor_beat) for f in frames]
+    result[idx], result[target] = result[target], result[idx]
+    # 清除互换两帧的锚点，避免出现第 0 帧锚定或锚点乱序
+    result[idx].anchor_beat = result[target].anchor_beat = None
+    return result
+
+
 # =============================================================================
 # 2. 崩溃自恢复与两阶段事务原子写盘（纯函数）
 # =============================================================================
@@ -711,6 +724,8 @@ class BeatSyncTab(QWidget):
         add_btn(row2, "取消钉点", self._unpin_selected_frame, frame_box)
         add_btn(row2, "复制帧", self._duplicate_selected_frame, frame_box)
         add_btn(row2, "删帧", self._delete_selected_frame, frame_box)
+        self._btn_move_prev = add_btn(row2, "前移", lambda: self._move_selected_frame(-1), frame_box)
+        self._btn_move_next = add_btn(row2, "后移", lambda: self._move_selected_frame(1), frame_box)
         row2.addStretch()
         frame_l.addLayout(row1)
         frame_l.addLayout(row2)
@@ -985,6 +1000,15 @@ class BeatSyncTab(QWidget):
         self._selected_idx = min(self._selected_idx, len(self._frames) - 1)
         self._finish_edit(refresh_pixmap=True)
 
+    def _move_selected_frame(self, delta: int) -> None:
+        target = self._selected_idx + delta
+        if not self._frames or not (0 <= target < len(self._frames)):
+            return
+        self._push_undo()
+        self._frames = swap_adjacent_frame(self._frames, self._selected_idx, delta)
+        self._selected_idx = target
+        self._finish_edit(refresh_pixmap=True)
+
     def _apply_snap(self) -> bool:
         if not self._frames:
             return False
@@ -1006,6 +1030,8 @@ class BeatSyncTab(QWidget):
         if not self._frames:
             self._align_badge.setText("未加载变体")
             self._align_badge.setStyleSheet("color: #888;")
+            self._btn_move_prev.setEnabled(False)
+            self._btn_move_next.setEnabled(False)
             self._btn_restore.setEnabled(False)
             self._timeline.set_state([], self._beat_count, 0, None)
             return
@@ -1024,6 +1050,8 @@ class BeatSyncTab(QWidget):
             self._anchor_spin.setValue(frame.anchor_beat)
         self._loading_ui = False
         self._btn_undo.setEnabled(bool(self._undo_stack))
+        self._btn_move_prev.setEnabled(self._selected_idx > 0)
+        self._btn_move_next.setEnabled(self._selected_idx < len(self._frames) - 1)
         self._btn_restore.setEnabled(
             self._current_variant is not None and has_original_backup(self._current_variant, self._backup_root)
         )

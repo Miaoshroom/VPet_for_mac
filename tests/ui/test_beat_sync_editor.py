@@ -39,6 +39,7 @@ from editor.tabs.beat_sync import (
     resize_frame_boundary,
     rotate_frames,
     snap_frames_to_beats,
+    swap_adjacent_frame,
 )
 from editor.window import EditorWindow
 
@@ -123,6 +124,37 @@ class BeatSyncEditorTest(unittest.TestCase):
         self.assertEqual([f.original_index for f in delete_frame(duped, 1)], [2, 3, 0, 1])
         with self.assertRaises(ValueError):
             delete_frame([BeatFrame(Path("_000_125.png"), 0, 125)], 0)
+
+        anchored_swap = [BeatFrame(Path(f"_{i:03d}_{100 + i * 25}.png"), i, 100 + i * 25, anchor_beat=i or None) for i in range(4)]
+        swapped = swap_adjacent_frame(anchored_swap, 1, 1)
+        self.assertEqual([f.original_index for f in swapped], [0, 2, 1, 3])
+        self.assertEqual([f.delay_ms for f in swapped], [100, 150, 125, 175])
+        self.assertEqual([f.anchor_beat for f in swapped], [None, None, None, 3])
+        swapped_back = swap_adjacent_frame(swapped, 1, -1)
+        self.assertEqual([f.original_index for f in swapped_back], [2, 0, 1, 3])
+        self.assertEqual([f.anchor_beat for f in swapped_back], [None, None, None, 3])
+        with self.assertRaises(IndexError):
+            swap_adjacent_frame(swapped, 3, 1)
+        with self.assertRaises(IndexError):
+            swap_adjacent_frame(swapped, 0, -1)
+
+        anim_root, backup_root, lock_path = self._temp_env()
+        _create_frames(anim_root / "dance_swap" / "happy" / "loop" / "01" / "main", [100, 150, 250])
+        tab = self._make_tab(anim_root, backup_root, lock_path)
+        self.assertFalse(tab._btn_move_prev.isEnabled())
+        tab._select_frame(1)
+        self.assertTrue(tab._btn_move_prev.isEnabled() and tab._btn_move_next.isEnabled())
+        tab._btn_move_next.click()
+        self.assertEqual(([f.original_index for f in tab._frames], tab._selected_idx), ([0, 2, 1], 2))
+        self.assertTrue(tab._btn_move_prev.isEnabled() and not tab._btn_move_next.isEnabled())
+        tab._btn_move_prev.click()
+        self.assertEqual(([f.original_index for f in tab._frames], tab._selected_idx), ([0, 1, 2], 1))
+        tab._btn_move_prev.click()
+        self.assertEqual(([f.original_index for f in tab._frames], tab._selected_idx), ([1, 0, 2], 0))
+        self.assertFalse(tab._btn_move_prev.isEnabled())
+        tab._undo()
+        self.assertEqual(([f.original_index for f in tab._frames], tab._selected_idx), ([0, 1, 2], 1))
+        self.assertTrue(tab._btn_move_prev.isEnabled() and tab._btn_move_next.isEnabled())
 
     def test_independent_metronome_clock_odd_beat_drift_and_fixed_preview_size(self) -> None:
         anim_root, backup_root, lock_path = self._temp_env()

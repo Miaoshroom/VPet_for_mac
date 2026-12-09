@@ -91,8 +91,13 @@
       "type": "phased"
     },
     {
-      "id": "dance_music_1",
-      "title": "音乐舞1",
+      "id": "dance_music_11",
+      "title": "音乐舞11",
+      "type": "phased"
+    },
+    {
+      "id": "dance_music_12",
+      "title": "音乐舞12",
       "type": "phased"
     },
     {

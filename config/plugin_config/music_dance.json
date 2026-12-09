@@ -5,7 +5,7 @@
   "beat_sync": true,
   "dev_mode": true,
   "sync_offsets_ms": {
-    "builtin": 0,
+    "builtin": -20,
     "wired": -20,
     "bluetooth": 50
   },
@@ -18,7 +18,8 @@
     "dev.egoist.music"
   ],
   "phased_modes": [
-    "dance_music_1",
+    "dance_music_11",
+    "dance_music_12",
     "dance_music_2",
     "dance_kawaii"
   ],
