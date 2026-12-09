@@ -595,6 +595,25 @@ class MusicDancePluginTest(unittest.TestCase):
         self.assertFalse(plugin._playing_single)
         self.assertEqual(len(host.phased_calls), phased_before + 1)
 
+    def test_phased_switch_does_not_repeat_consecutive_action(self) -> None:
+        plugin, host, _ = self._make_plugin(
+            phased_modes=["dance_music_1", "dance_music_2"],
+            single_insert_chance=0.0,
+        )
+        host.available_phased = {"dance_music_1", "dance_music_2"}
+        self.assertTrue(plugin._start_dance())
+        picked = [host.phased_calls[-1][1]]
+        for _ in range(10):
+            assert host.phased_on_finished is not None
+            host.phased_on_finished()
+            picked.append(host.phased_calls[-1][1])
+        self.assertTrue(all(a != b for a, b in zip(picked, picked[1:])))
+
+        # 仅剩 1 个可用动作时回退到自身继续跳
+        host.available_phased = {picked[-1]}
+        host.phased_on_finished()
+        self.assertEqual(host.phased_calls[-1][1], picked[-1])
+
     def test_unexpected_process_exit_and_shutdown_terminate_before_kill(self) -> None:
         plugin, host, _ = self._make_plugin(beat_sync=False)
         self.assertEqual(

@@ -591,7 +591,9 @@ class MusicDancePlugin(QObject):
     def _start_next_phased(self, mode_id: str | None = None) -> None:
         if not self._dance_active:
             return
-        mode_id = mode_id or self._pick_available(self._phased_modes, self._host.is_action_available)
+        mode_id = mode_id or self._pick_available(
+            self._phased_modes, self._host.is_action_available, exclude=self._current_phased_mode_id
+        )
         if mode_id is None:
             self._stop_dance(resume_mode=True)
             return
@@ -822,9 +824,11 @@ class MusicDancePlugin(QObject):
         self,
         modes: tuple[str, ...],
         is_available: Callable[[str], bool],
+        exclude: str | None = None,
     ) -> str | None:
         candidates = [mode_id for mode_id in modes if is_available(mode_id)]
-        return random.choice(candidates) if candidates else None
+        pool = [mode_id for mode_id in candidates if mode_id != exclude] or candidates
+        return random.choice(pool) if pool else None
 
 
 def _clamped_float(value: Any, default: float, lo: float, hi: float | None = None) -> float:
